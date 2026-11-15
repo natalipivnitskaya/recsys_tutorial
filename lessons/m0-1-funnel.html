@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Anatomy of a recommender</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m0-1">
+<article class="page">
+<h1>Anatomy of a recommender</h1>
+<p class="lede">A recommender answers one question: what should this person see next? The catalog is far too large to consider in full, so every production system answers it in stages, each cheaper and coarser than the next.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>why scoring every item with your best model is impossible, in numbers;</li>
+    <li>the four stages of the funnel and what each one optimises;</li>
+    <li>how the offline and online halves of a system fit together.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>The ideal, and why you can't have it</h2>
+<p>Imagine a perfect model \(f(u, i)\) that predicts how much user \(u\) will enjoy item \(i\). The recommendation would be trivial: score every item, sort, show the top ten.</p>
+$$\text{recommend}(u) = \operatorname{top\text{-}10}_{\,i \in \mathcal{I}} \; f(u, i)$$
+<p>The problem is \(|\mathcal{I}|\). A music service has tens of millions of tracks, a video platform billions of videos, and a marketplace hundreds of millions of listings. A good ranking model reads hundreds of features per (user, item) pair and costs tens of microseconds per item even on fast hardware. Multiply that by the catalog and you are minutes or hours away from a response that must arrive in about 100&nbsp;ms.</p>
+
+<div data-widget="funnel"></div>
+
+<p>Move the catalog slider and watch the red line. With a 50&nbsp;µs ranker and 32 cores, you can afford to score about fifty thousand items in 80&nbsp;ms. That is a rounding error next to a ten-million-item catalog. The solution every large system converges on is a <strong>funnel</strong>: a cheap stage throws away almost everything, so an expensive stage can look carefully at what's left.</p>
+
+<h2>The four stages</h2>
+<table>
+  <thead><tr><th>Stage</th><th class="num">Items in → out</th><th>Typical model</th><th>Optimises for</th></tr></thead>
+  <tbody>
+    <tr><td><b>Candidate generation</b> (retrieval)</td><td class="num">10⁷ → 10³</td><td>two-tower + ANN index, item-to-item, heuristics</td><td>recall: don't lose the good items</td></tr>
+    <tr><td><b>Filtering</b></td><td class="num">10³ → 10³</td><td>rules</td><td>correctness: already seen, unavailable, blocked</td></tr>
+    <tr><td><b>Ranking</b></td><td class="num">10³ → 10²</td><td>feature-rich neural net or GBDT</td><td>precision at the top: order the survivors well</td></tr>
+    <tr><td><b>Reranking</b></td><td class="num">10² → 10¹</td><td>rules, MMR/DPP, slate models</td><td>the list as a whole: diversity, freshness, business constraints</td></tr>
+  </tbody>
+</table>
+
+<h3>Candidate generation</h3>
+<p>Retrieval has to be fast regardless of catalog size, so its models are built to be <em>indexable</em>. The workhorse is the two-tower model (Module 2): it embeds users and items separately so that relevance is a dot product, and a nearest-neighbour index finds the top items in milliseconds. Production systems run several retrievers side by side, each covering a different reason to recommend something:</p>
+<ul>
+  <li><strong>personalised embeddings:</strong> "people with your taste liked these";</li>
+  <li><strong>item-to-item:</strong> "because you liked X";</li>
+  <li><strong>social or follow graph:</strong> "from artists you follow";</li>
+  <li><strong>popularity and freshness:</strong> "trending in your region", "new this week".</li>
+</ul>
+<p>Each retriever returns a few hundred candidates; the union goes to ranking. Because retrieval only has to keep good items in the pool, it is judged by <strong>recall</strong>: of the items the user ended up engaging with, how many made it into the candidate set?</p>
+
+<h3>Ranking</h3>
+<p>The ranker sees a few hundred to a few thousand candidates and can afford to be expensive. Unlike a two-tower model, it can look at user and item features <em>together</em>: "has this user skipped this artist today?", "how often has this track been played to the end by people in this city?". Those cross features are the main reason ranking beats retrieval at ordering. Rankers usually predict several engagement types at once (click, full play, like, share) and combine them into one score (Modules 3 and 4).</p>
+
+<h3>Reranking</h3>
+<p>The ranker scores items one at a time, so it can't see that its top ten are all by the same artist. Reranking works on the whole list: it enforces diversity, mixes in fresh or exploratory items, inserts ads, and applies business rules (Module 8).</p>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Each stage optimises a different thing. Retrieval is judged by recall, ranking by precision at the top, reranking by the quality of the whole list. A model that is great at one stage can be useless at another, so evaluate each stage on its own job.</p>
+</div>
+
+<h2>Two lanes: offline and online</h2>
+<p>The funnel runs on every request, but most of the work behind it happens offline. It helps to draw the system as two lanes connected by a few shared artefacts.</p>
+
+<figure class="diagram">
+<svg viewBox="0 0 680 300" role="img" aria-label="Offline lane trains models and builds indices; online lane serves requests through the funnel">
+  <style>
+    .lane{fill:var(--bg-sunken);stroke:var(--line)} .box{fill:var(--bg-raised);stroke:var(--line-strong);stroke-width:1.5}
+    .shared{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.5} .t{font:13px var(--sans);fill:var(--ink)}
+    .s{font:11.5px var(--sans);fill:var(--ink-3)} .ar{stroke:var(--ink-3);stroke-width:1.5;fill:none;marker-end:url(#ah)}
+  </style>
+  <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--ink-3)"/></marker></defs>
+  <rect class="lane" x="0" y="0" width="680" height="110" rx="10"/>
+  <text class="s" x="14" y="20">OFFLINE · hours to days</text>
+  <rect class="box" x="16" y="34" width="120" height="56" rx="8"/><text class="t" x="76" y="58" text-anchor="middle">Event logs</text><text class="s" x="76" y="76" text-anchor="middle">plays, likes, skips</text>
+  <rect class="box" x="168" y="34" width="130" height="56" rx="8"/><text class="t" x="233" y="58" text-anchor="middle">Training</text><text class="s" x="233" y="76" text-anchor="middle">retrieval + ranking</text>
+  <rect class="box" x="330" y="34" width="150" height="56" rx="8"/><text class="t" x="405" y="58" text-anchor="middle">Batch features</text><text class="s" x="405" y="76" text-anchor="middle">counters, embeddings</text>
+  <path class="ar" d="M136 62H166"/><path class="ar" d="M136 62C150 62 150 100 330 80"/>
+  <rect class="shared" x="510" y="34" width="156" height="34" rx="8"/><text class="t" x="588" y="56" text-anchor="middle">Model registry</text>
+  <rect class="shared" x="510" y="122" width="156" height="34" rx="8"/><text class="t" x="588" y="144" text-anchor="middle">ANN index</text>
+  <rect class="shared" x="330" y="122" width="150" height="34" rx="8"/><text class="t" x="405" y="144" text-anchor="middle">Feature store</text>
+  <path class="ar" d="M298 56H508"/><path class="ar" d="M298 70C420 70 560 90 588 120"/><path class="ar" d="M405 90V120"/>
+  <rect class="lane" x="0" y="176" width="680" height="124" rx="10"/>
+  <text class="s" x="14" y="196">ONLINE · ~100 ms per request</text>
+  <rect class="box" x="16" y="214" width="96" height="56" rx="8"/><text class="t" x="64" y="246" text-anchor="middle">Request</text>
+  <rect class="box" x="140" y="214" width="110" height="56" rx="8"/><text class="t" x="195" y="238" text-anchor="middle">Retrieval</text><text class="s" x="195" y="256" text-anchor="middle">~1,000 items</text>
+  <rect class="box" x="278" y="214" width="110" height="56" rx="8"/><text class="t" x="333" y="238" text-anchor="middle">Ranking</text><text class="s" x="333" y="256" text-anchor="middle">~500 scored</text>
+  <rect class="box" x="416" y="214" width="110" height="56" rx="8"/><text class="t" x="471" y="238" text-anchor="middle">Reranking</text><text class="s" x="471" y="256" text-anchor="middle">~50 → 10</text>
+  <rect class="box" x="554" y="214" width="112" height="56" rx="8"/><text class="t" x="610" y="238" text-anchor="middle">Response</text><text class="s" x="610" y="256" text-anchor="middle">+ log impressions</text>
+  <path class="ar" d="M112 242H138"/><path class="ar" d="M250 242H276"/><path class="ar" d="M388 242H414"/><path class="ar" d="M526 242H552"/>
+  <path class="ar" d="M560 156C520 180 230 180 205 212"/><path class="ar" d="M405 156C380 180 345 190 338 212"/>
+  <path class="ar" d="M640 214C660 180 660 140 650 110" stroke-dasharray="4 4"/>
+</svg>
+<figcaption>Shared artefacts (teal) link the lanes: the model registry, the ANN index of item embeddings, and the feature store. The dashed arrow closes the loop. What you show today becomes tomorrow's training data, which is the root of most feedback-loop problems (Module 8).</figcaption>
+</figure>
+
+<p>Two consequences are worth stating now, because they shape everything that follows:</p>
+<ul>
+  <li><strong>Features must mean the same thing in both lanes.</strong> If "user's plays in the last hour" is computed one way for training and another way at serving time, the model sees different inputs in production than it learned on. This <em>training/serving skew</em> is one of the most common silent failures (Module 7).</li>
+  <li><strong>You only learn about what you showed.</strong> The logs contain feedback on items the previous model chose to display. A new model trained on them inherits the old model's blind spots (Module 0.2).</li>
+</ul>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>The companion project builds both main stages on Yandex Music data. Retrieval picks 100 candidates out of 157K tracks for each of 37K users and is scored by Recall@100 on the next week's likes. Ranking orders the tracks a user is about to hear, predicting full plays and likes. Throughout the course, boxes like this one show what each technique did on that data.</p>
+</div>
+
+<div class="callout interview">
+  <div class="callout-title">In the interview</div>
+  <p>"Design recommendations for X" almost always starts here. Draw the funnel with numbers at every stage (catalog size, candidates, latency budget), say what each stage optimises, and name at least three retrieval sources. Interviewers look for whether you know <em>why</em> the stages exist, not just their names.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions. Your answers aren't saved.</p>
+  <div class="quiz-q" data-answer="2">
+    <p>Why does the retrieval stage use a model with separate user and item towers instead of a ranker-style model that sees user and item features together?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Separate towers are more accurate.</button>
+      <button class="quiz-opt">Joint models can't be trained on implicit feedback.</button>
+      <button class="quiz-opt">Separate towers make the score a dot product, so item embeddings can be precomputed and searched with an index.</button>
+      <button class="quiz-opt">Retrieval doesn't need user features.</button>
+    </div>
+    <div class="quiz-why">Separability is the point. A joint model must run once per (user, item) pair, which brings back the cost the funnel exists to avoid. Joint models are usually <em>more</em> accurate, and that is exactly why ranking uses them.</div>
+  </div>
+  <div class="quiz-q" data-answer="1">
+    <p>A new retriever raises ranking precision downstream but lowers the retrieval stage's Recall@1000. What is the most likely explanation?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Recall is the wrong metric for retrieval.</button>
+      <button class="quiz-opt">It returns fewer relevant items, but ones the ranker finds easier to order, for example more popular items. Check both metrics, and ideally the end-to-end online metric.</button>
+      <button class="quiz-opt">The ranker is overfitting.</button>
+      <button class="quiz-opt">This cannot happen.</button>
+    </div>
+    <div class="quiz-why">Stages interact. A retriever that feeds the ranker easy, popular candidates can make the ranker look good while losing long-tail items users would have liked. That is why stage metrics are proxies and the online A/B test is the final judge.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>Which job belongs to reranking rather than ranking?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Making sure the top ten are not all from the same artist.</button>
+      <button class="quiz-opt">Predicting the probability of a full play.</button>
+      <button class="quiz-opt">Finding candidates in an ANN index.</button>
+      <button class="quiz-opt">Removing tracks unavailable in the user's country.</button>
+    </div>
+    <div class="quiz-why">Diversity is a property of the list, not of any single item, so it needs a stage that sees the list. Availability is a filter. Full-play probability is the ranker's job.</div>
+  </div>
+</section>
+
+<section class="check">
+  <h2>Exercise</h2>
+  <div class="exercise">
+    <h3><span class="x-num">0.1</span>Latency arithmetic</h3>
+    <p>Your ranker costs 40&nbsp;µs per item on one core. The ranking service has 16 cores per request and a 60&nbsp;ms budget, of which 15&nbsp;ms go to feature fetching. How many candidates can retrieval send? If product wants 3× more candidates, name two ways to get there.</p>
+    <details><summary>Hint</summary><div>Only the time left after feature fetching is available for scoring, and the cores work in parallel.</div></details>
+    <details><summary>Solution</summary><div>(60 − 15)&nbsp;ms × 16 cores / 40&nbsp;µs = 45,000 µs × 16 / 40 = <b>18,000 items</b>. To triple that: (1) add a light pre-ranker, such as a small two-tower or GBDT, that cuts 50K candidates to 18K before the heavy model; (2) make the ranker cheaper by distilling it, quantising it, or caching user-side computation once per request instead of once per item. Batching on a GPU also changes the per-item cost a lot.</div></details>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Covington, Adams, Sargin. <a href="https://research.google/pubs/deep-neural-networks-for-youtube-recommendations/" target="_blank" rel="noopener">Deep Neural Networks for YouTube Recommendations</a>. RecSys 2016. The paper that made the two-stage funnel standard vocabulary.</li>
+    <li>Eugene Yan. <a href="https://eugeneyan.com/writing/system-design-for-discovery/" target="_blank" rel="noopener">System Design for Recommendations and Search</a>. 2021. Offline and online lanes across many companies.</li>
+    <li>Ploshkin et al. <a href="https://arxiv.org/abs/2505.22238" target="_blank" rel="noopener">Yambda-5B: A Large-Scale Multi-modal Dataset for Ranking and Retrieval</a>. 2025.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Feedback, data and splits</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m0-2">
+<article class="page">
+<h1>Feedback, data and splits</h1>
+<p class="lede">A recommender is only as good as its definition of "good". Before any model, you choose which signals count as positive, what to do with everything the user never saw, and how to split time so that offline numbers predict online ones.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>the difference between explicit and implicit feedback, and why missing is not negative;</li>
+    <li>how the choice of label changes what a model learns, with a real counter-example;</li>
+    <li>why the train/test split must follow time, and what goes wrong otherwise.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>Explicit and implicit feedback</h2>
+<p><strong>Explicit</strong> feedback is the user telling you what they think: a star rating, a like, a dislike. It is clear but rare, since most users never rate anything. <strong>Implicit</strong> feedback is what the user does: plays, skips, dwell time, purchases, add-to-cart. It is plentiful but noisy. A play might be background music. A purchase might be a gift.</p>
+<p>Modern systems are trained mostly on implicit feedback, which raises three questions you must answer explicitly.</p>
+<ol>
+  <li><strong>What is a positive?</strong> A click? A play longer than 30 seconds? A play to the end? A like? Each choice teaches the model something different.</li>
+  <li><strong>What is a negative?</strong> An explicit dislike or a fast skip is a real negative. An item the user was shown and ignored is a weak negative. An item the user never saw is <em>not</em> a negative at all, only missing data.</li>
+  <li><strong>How do you weight repeats?</strong> A user who plays a track 300 times is telling you something, but not 300 times more than a user who played it once.</li>
+</ol>
+
+<div class="callout catch">
+  <div class="callout-title">The catch</div>
+  <p>Logs only contain feedback on items the system chose to show. Popular items get shown more, collect more positives, and get shown even more. This <em>exposure bias</em> is baked into every interaction log. Yambda's <code>is_organic</code> flag, which marks whether an event came from a recommendation or from the user's own search and browsing, is one of the few public signals that lets you study it.</p>
+</div>
+
+<h2>The label decides what you learn</h2>
+<p>It is tempting to assume that all engagement signals point the same way, so that a track played to the end is also one you'd like. On real data that assumption can fail completely.</p>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>Rankers trained to predict <b>full plays</b> (≥95% of a track played) were evaluated on <b>likes</b>, comparing neighbouring listens of the same user. Every full-play model scored <b>below random</b> on likes (pairwise accuracy ≈ 0.485, where random is 0.5). Within a listening session, the track a user liked was slightly more often the one predicted <em>less</em> likely to be played to the end. A multi-task model with a separate like head reached 0.544 on likes and kept full-play accuracy at 0.597.</p>
+  <p>Full play measures "didn't skip". Like measures "want to hear again". They are different targets and need their own labels (Module 4).</p>
+</div>
+
+<h2>Meet the dataset</h2>
+<p>Most examples in this course use <a href="https://huggingface.co/datasets/yandex/yambda" target="_blank" rel="noopener">Yambda</a>, an open dataset from Yandex Music. It is one of the few public datasets at production scale with both implicit and explicit feedback.</p>
+<div class="stats">
+  <div class="stat"><b>4.79B</b><span>events in the full release</span></div>
+  <div class="stat"><b>1M</b><span>users</span></div>
+  <div class="stat"><b>9.39M</b><span>tracks</span></div>
+  <div class="stat"><b>50M · 500M · 5B</b><span>sizes available</span></div>
+</div>
+<p>Events are listens (with the share of the track played), likes, dislikes and their reversals, each with a timestamp and the <code>is_organic</code> flag. Tracks come with artist and album metadata and pretrained audio embeddings.</p>
+<p>The retrieval experiments in this course use <strong>likes from Yambda-500M</strong>, restricted to tracks that have an audio embedding and at least 5 likes: 7.76M train likes over 157K tracks from 81K users. Filtering rare items like this is standard. An item with two interactions can't be learned anyway, and dropping it shrinks the embedding table a lot.</p>
+
+<h2>Splitting by time</h2>
+<p>An offline evaluation is a simulation of deployment: train on what you knew, test on what happened next. The split decides whether the simulation is honest. Try the three common choices.</p>
+
+<div data-widget="splits"></div>
+
+<p>The <strong>random split</strong> is the default in generic ML tutorials and wrong for recommenders. The model sees the future: if a track went viral on day 25, training on day-25 events and testing on day-10 events rewards recommending it to everyone on day 10. Offline metrics come out inflated, and the ranking of models can flip.</p>
+<p><strong>Leave-last-out</strong> holds out each user's final interaction. It looks temporal but isn't, because one user's test event can be older than another user's training events. It is common in academic papers (SASRec and BERT4Rec use it). It is acceptable for studying sequence models and risky for comparing models that use popularity or time.</p>
+<p>The <strong>global temporal split</strong> picks one cutoff time. Everything before is train, everything after is test. This is what production looks like, and it is the protocol the Yambda authors recommend. Its costs: some users have no test events, and test users' recent behaviour is unseen, which is fine because that is exactly the deployment situation.</p>
+
+<div class="code" data-src="global temporal split (polars)">
+<pre><code class="language-python">import polars as pl
+
+WEEK = 7 * 24 * 3600
+
+def temporal_split(events: pl.DataFrame, test_seconds: int = WEEK):
+    cutoff = events["timestamp"].max() - test_seconds
+    train = events.filter(pl.col("timestamp") &lt; cutoff)
+    test = (
+        events.filter(pl.col("timestamp") &gt;= cutoff)
+        .join(train.select("uid").unique(), on="uid", how="semi")  # users we can personalise for
+    )
+    return train, test</code></pre>
+</div>
+
+<h3>And a validation window</h3>
+<p>Every decision you make by looking at test metrics, including the number of epochs, the learning rate, or which of five models to keep, leaks test information into the model. The clean protocol uses two cutoffs: <em>train | validation | test</em>. Tune on validation, then retrain on train + validation with the chosen settings, and report test once.</p>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>The first round of experiments chose the number of training epochs by looking at test metrics, because there was no validation split yet. That is honest to report, but it slightly flatters the longer-trained models. Adding the validation window was the first item on the follow-up list. Expect to make the same mistake once.</p>
+</div>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Write down the label definition, the negative definition and the split before training anything. Use a global temporal split with a validation window, and keep the test window the same length as your retraining cadence: if you retrain weekly, test on one week.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions.</p>
+  <div class="quiz-q" data-answer="3">
+    <p>A user never interacted with a track. In implicit-feedback training, that pair is best treated as:</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">A confirmed negative with weight 1.</button>
+      <button class="quiz-opt">Ignored entirely; only positives are used.</button>
+      <button class="quiz-opt">A positive with low confidence.</button>
+      <button class="quiz-opt">Unknown: usually sampled as a weak negative, because most unseen items are in fact irrelevant, but never as a confirmed dislike.</button>
+    </div>
+    <div class="quiz-why">Negative sampling works because a random unseen item is irrelevant with high probability. It is still a statistical assumption, not an observation, and Module 2.4 shows how the way you sample those negatives biases the model.</div>
+  </div>
+  <div class="quiz-q" data-answer="1">
+    <p>Model A beats model B on a random split but loses on a temporal split. Which result should you trust?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">The random split, since it has more test users.</button>
+      <button class="quiz-opt">The temporal split, since it matches deployment. A likely exploited future popularity that leaked into training.</button>
+      <button class="quiz-opt">Neither. Average the two.</button>
+      <button class="quiz-opt">The random split, because temporal splits are biased toward recent users.</button>
+    </div>
+    <div class="quiz-why">Popularity- and trend-aware models gain the most from leakage, because a random split lets them memorise which items will be popular later.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>On Yambda, rankers trained on full plays scored below random on likes. What does that tell you?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">The two signals measure different things. If you care about likes, you need like labels, for example a second head.</button>
+      <button class="quiz-opt">The models were broken.</button>
+      <button class="quiz-opt">Likes are too rare to matter.</button>
+      <button class="quiz-opt">Full play should be defined as 50% instead of 95%.</button>
+    </div>
+    <div class="quiz-why">The same models were above random on full plays. They worked. They learned the target they were given, and it was not the one being evaluated.</div>
+  </div>
+</section>
+
+<section class="check">
+  <h2>Exercise</h2>
+  <div class="exercise">
+    <h3><span class="x-num">0.2</span>Three-way split</h3>
+    <p>Extend <code>temporal_split</code> to return train, validation and test, where validation is the week before the test week. Item filtering (≥5 likes) must use only data that would be available at training time. Which part of the data decides which items survive?</p>
+    <details><summary>Hint</summary><div>If the filter counts likes in the test week, you are using the future to choose your catalog.</div></details>
+    <details><summary>Solution</summary><div>
+      <p>Count interactions on train only, or on everything before the test cutoff when you retrain on train + validation. Then filter all three parts to the same item set:</p>
+<pre><code class="language-python">def three_way_split(events, window=WEEK, min_count=5):
+    t_max = events["timestamp"].max()
+    test_cut, val_cut = t_max - window, t_max - 2 * window
+    train = events.filter(pl.col("timestamp") &lt; val_cut)
+    keep = (train["item_id"].value_counts()
+            .filter(pl.col("count") &gt;= min_count).select("item_id"))
+    train = train.join(keep, on="item_id", how="semi")
+    users = train.select("uid").unique()
+    def window_of(lo, hi):
+        return (events.filter(pl.col("timestamp").is_between(lo, hi, closed="left"))
+                .join(keep, on="item_id", how="semi").join(users, on="uid", how="semi"))
+    return train, window_of(val_cut, test_cut), window_of(test_cut, t_max + 1)</code></pre>
+      <p>A common simplification is to filter on the whole log. It leaks only slightly, but it removes items that first became popular in the test week, which is exactly the cold-start case you might want to measure.</p>
+    </div></details>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Ploshkin et al. <a href="https://arxiv.org/abs/2505.22238" target="_blank" rel="noopener">Yambda-5B: A Large-Scale Multi-modal Dataset for Ranking and Retrieval</a>. 2025. Dataset, the <code>is_organic</code> flag and the global temporal split protocol.</li>
+    <li>Hu, Koren, Volinsky. <a href="http://yifanhu.net/PUB/cf.pdf" target="_blank" rel="noopener">Collaborative Filtering for Implicit Feedback Datasets</a>. ICDM 2008. Preference vs confidence, the classic treatment of implicit data.</li>
+    <li>Meng, McCreadie, Macdonald, Ounis. <a href="https://arxiv.org/abs/2007.13237" target="_blank" rel="noopener">Exploring Data Splitting Strategies for the Evaluation of Recommendation Models</a>. RecSys 2020. Shows that the split choice changes model rankings.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

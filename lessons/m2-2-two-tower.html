@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The two-tower model</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m2-2">
+<article class="page">
+<h1>The two-tower model</h1>
+<p class="lede">The two-tower model is the softmax from the previous lesson with one structural promise: the user and the item never meet until the final dot product. That promise is what lets a single index lookup search millions of items in milliseconds.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>why separable scoring is the defining constraint of retrieval models;</li>
+    <li>the main choices for each tower, from ID tables to sequence encoders;</li>
+    <li>dot product vs cosine, and what the embedding norm ends up encoding;</li>
+    <li>how the model is trained efficiently and served with an ANN index.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>Separable scoring</h2>
+<p>A two-tower model computes</p>
+$$r(u, i) = \langle f_\theta(u),\; g_\phi(i) \rangle$$
+<p>where \(f\) (the user or query tower) sees only user-side inputs and \(g\) (the item tower) sees only item-side inputs. Everything follows from that separation:</p>
+<ul>
+  <li>Item vectors \(g(i)\) are computed <strong>offline</strong> for the whole catalog and loaded into an approximate-nearest-neighbour (ANN) index.</li>
+  <li>At request time the user tower runs <strong>once</strong>, and the index returns the items with the highest dot product in milliseconds, without scoring the catalog.</li>
+  <li>The price: the model can't use features that describe the <em>pair</em>, such as "how many times has this user played this artist". Those cross features are left to the ranker.</li>
+</ul>
+
+<figure class="diagram">
+<svg viewBox="0 0 640 270" role="img" aria-label="User tower and item tower meet at a dot product">
+  <style>
+    .bx{fill:var(--bg-raised);stroke:var(--line-strong);stroke-width:1.5} .tw{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.5}
+    .t{font:13px var(--sans);fill:var(--ink)} .s{font:11.5px var(--sans);fill:var(--ink-3)} .ar{stroke:var(--ink-3);stroke-width:1.5;fill:none;marker-end:url(#a2)}
+    .dot{fill:var(--s2)}
+  </style>
+  <defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--ink-3)"/></marker></defs>
+  <rect class="bx" x="20" y="200" width="250" height="52" rx="8"/><text class="t" x="145" y="222" text-anchor="middle">User inputs</text><text class="s" x="145" y="240" text-anchor="middle">history · context · demographics</text>
+  <rect class="tw" x="45" y="110" width="200" height="56" rx="10"/><text class="t" x="145" y="134" text-anchor="middle">User tower f(u)</text><text class="s" x="145" y="152" text-anchor="middle">runs per request</text>
+  <rect class="bx" x="370" y="200" width="250" height="52" rx="8"/><text class="t" x="495" y="222" text-anchor="middle">Item inputs</text><text class="s" x="495" y="240" text-anchor="middle">id · artist · audio · age</text>
+  <rect class="tw" x="395" y="110" width="200" height="56" rx="10"/><text class="t" x="495" y="134" text-anchor="middle">Item tower g(i)</text><text class="s" x="495" y="152" text-anchor="middle">precomputed → ANN index</text>
+  <circle class="dot" cx="320" cy="44" r="20"/><text x="320" y="50" text-anchor="middle" style="font:18px var(--sans);fill:var(--bg-raised)">·</text>
+  <text class="t" x="320" y="18" text-anchor="middle">⟨ f(u), g(i) ⟩</text>
+  <path class="ar" d="M145 198V168"/><path class="ar" d="M495 198V168"/>
+  <path class="ar" d="M145 108C145 60 250 44 298 44"/><path class="ar" d="M495 108C495 60 390 44 342 44"/>
+  <line x1="320" y1="80" x2="320" y2="250" stroke="var(--line-strong)" stroke-dasharray="5 5"/>
+  <text class="s" x="320" y="266" text-anchor="middle">no information crosses this line</text>
+</svg>
+<figcaption>The towers can be arbitrarily deep, but they interact only at the dot product. That restriction is the whole reason the item side can be indexed.</figcaption>
+</figure>
+
+<h2>Choosing the towers</h2>
+<h3>Item tower</h3>
+<p>The simplest item tower is a lookup table, one learned vector per item ID. It is the most expressive per item and useless for an item that appeared after training. Production item towers add content and metadata: artist and album embeddings, audio or text embeddings, age, language. An unseen item then still gets a reasonable vector from its features. Semantic IDs (Module 6) are a structured version of the same idea.</p>
+
+<h3>User tower</h3>
+<p>Options, in increasing order of power and cost:</p>
+<table>
+  <thead><tr><th>User tower</th><th>What it is</th><th>Trade-off</th></tr></thead>
+  <tbody>
+    <tr><td>User-ID embedding</td><td>matrix factorisation</td><td>can't serve new users, can't react within a session</td></tr>
+    <tr><td>Bag of items</td><td>sum or mean of the embeddings of recent items</td><td>no extra parameters, updates instantly, ignores order</td></tr>
+    <tr><td>Features + MLP</td><td>bag of items plus context (time, device, country) through an MLP</td><td>the YouTube-2016 design, still a strong default</td></tr>
+    <tr><td>Sequence encoder</td><td>Transformer or GRU over the ordered history</td><td>captures order and recency, costs a forward pass per request (Module 5)</td></tr>
+  </tbody>
+</table>
+<p>A popular trick is to <strong>share the item embedding table</strong> between the user tower's input and the item tower's output. The user is described in the same space they are scored in, and every item embedding gets gradient both as a positive and as part of user histories.</p>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>The companion project's two-tower model is as minimal as it gets: the user vector is the <b>sum of the embeddings of the user's last 100 likes</b>, and the item tower is the same embedding table. There are no other parameters, just 157K × 64 numbers. With the right loss it beat ALS by 11% Recall@100 after a single epoch. A Transformer over the same ordered history (Module 5), trained for 20 epochs, added another 13%.</p>
+</div>
+
+<div class="code" data-src="src/recsys/two_tower/models.py" data-href="$REPO/blob/main/src/recsys/two_tower/models.py">
+<pre><code class="language-python">class UserEncoder(nn.Module):
+    """P_u = sum_k E[i_k] over a flattened batch of histories."""
+
+    def __init__(self, num_items, embedding_dim, bucket=4096):
+        super().__init__()
+        self.item_embeddings = nn.Embedding(num_items, embedding_dim)
+        self.bucket = bucket
+
+    def forward(self, history):
+        embeddings = self.item_embeddings(pad_to_bucket(history["item_id"], self.bucket))
+        return segment_sum(embeddings, history["length"])
+
+
+class TwoTower(nn.Module):
+    """Returns a scalar loss in train mode and (batch, num_items) scores in eval mode."""
+
+    def __init__(self, num_items, embedding_dim, init_std=0.02):
+        super().__init__()
+        self.encoder = UserEncoder(num_items=num_items, embedding_dim=embedding_dim)
+        nn.init.trunc_normal_(self.item_matrix, std=init_std, a=-2 * init_std, b=2 * init_std)
+
+    @property
+    def item_matrix(self):
+        return self.encoder.item_embeddings.weight   # item tower = the same table
+
+    def forward(self, inputs):
+        user_repr = self.encoder(inputs["history"])
+        if self.training:
+            return self.compute_loss(user_repr, inputs)   # subclasses: BCE, BPR, softmax variants
+        return user_repr @ self.item_matrix.T</code></pre>
+</div>
+<p>Note the batch format. Histories have different lengths, so instead of padding every history to 100, they are concatenated into one flat ID tensor plus a tensor of lengths. The user vectors are then a single segment sum (<code>index_add_</code>). No padding is wasted, and the whole user tower is one gather plus one scatter.</p>
+
+<h2>Dot product or cosine?</h2>
+<p>With a dot product, an item's score grows with the length of its embedding as well as with its direction. In practice training uses that freedom: items that are positives for many users get pulled toward many users and end up with large norms. The norm becomes a popularity prior. Drag the user around and compare.</p>
+
+<div data-widget="embeddingSpace"></div>
+
+<p>With the dot product, big popular items win in a wide cone of directions. With cosine, only direction matters and smaller niche items close to the user's direction surface. Neither is right in general:</p>
+<ul>
+  <li><strong>Dot product</strong> lets the model learn a popularity prior. That is good for accuracy, but it can crowd out the tail.</li>
+  <li><strong>Cosine with a temperature</strong>, \(r = \cos(\mathbf{u}, \mathbf{e}_i) / \tau\), removes the norm and controls the sharpness of the softmax through \(\tau\) instead. Many production systems (YouTube's sampling-bias-corrected model, most contrastive setups) use normalised embeddings with \(\tau\) around 0.05–0.1. A small \(\tau\) concentrates the gradient on the hardest negatives.</li>
+</ul>
+
+<h2>Serving</h2>
+<p>Item embeddings are exported after training and indexed with an ANN library (FAISS, ScaNN, HNSW-based engines). The user tower is deployed as a service that runs per request. Three operational details matter:</p>
+<ul>
+  <li><strong>Versioning.</strong> The user tower and the index must come from the same training run. A user vector from model v7 queried against item vectors from v6 gives garbage, silently.</li>
+  <li><strong>Freshness.</strong> New items need vectors before anyone has interacted with them, either from the item tower's content features or from a fallback retriever.</li>
+  <li><strong>ANN recall.</strong> The index is approximate. Measure its recall against exact search, since a 95%-recall index quietly removes 5% of your good candidates (Module 7).</li>
+</ul>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Start with a bag-of-items user tower over a shared item table. It is fast, needs no user IDs, and is a strong baseline. Spend your effort on the loss and the negatives first (the next three lessons), because on real data they move the metric far more than tower depth does.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions.</p>
+  <div class="quiz-q" data-answer="3">
+    <p>Which feature can a two-tower model <em>not</em> use?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">The user's country.</button>
+      <button class="quiz-opt">The item's release date.</button>
+      <button class="quiz-opt">The user's last 100 items.</button>
+      <button class="quiz-opt">How many times this user has played this item's artist.</button>
+    </div>
+    <div class="quiz-why">That feature depends on both the user and the item, so it can't be computed in either tower alone. It is a cross feature and belongs in the ranker.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>Why does a bag-of-items user tower handle new users better than a user-ID embedding?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">It builds the user vector from the items they interacted with, so a user who has played three tracks already has a meaningful vector without retraining.</button>
+      <button class="quiz-opt">It has more parameters.</button>
+      <button class="quiz-opt">It uses cosine similarity.</button>
+      <button class="quiz-opt">It doesn't; both need retraining.</button>
+    </div>
+    <div class="quiz-why">The user vector is a function of item embeddings, which exist already. A user-ID table needs a trained row per user.</div>
+  </div>
+  <div class="quiz-q" data-answer="2">
+    <p>You switch from dot product to cosine similarity and coverage jumps while recall drops. The most likely reason:</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Cosine is slower to train.</button>
+      <button class="quiz-opt">The ANN index doesn't support cosine.</button>
+      <button class="quiz-opt">The model lost the norm as a popularity prior, so it recommends more niche items. Some were good, but on average popular items were more often right.</button>
+      <button class="quiz-opt">Cosine embeddings must be larger.</button>
+    </div>
+    <div class="quiz-why">Normalising takes away a degree of freedom the model used to encode popularity. A learned per-item bias term, or a tuned temperature, can give part of it back.</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Huang et al. <a href="https://www.microsoft.com/en-us/research/publication/learning-deep-structured-semantic-models-for-web-search-using-clickthrough-data/" target="_blank" rel="noopener">Learning Deep Structured Semantic Models for Web Search (DSSM)</a>. CIKM 2013. The original two-tower.</li>
+    <li>Covington, Adams, Sargin. <a href="https://research.google/pubs/deep-neural-networks-for-youtube-recommendations/" target="_blank" rel="noopener">Deep Neural Networks for YouTube Recommendations</a>. RecSys 2016.</li>
+    <li>Yi et al. <a href="https://research.google/pubs/sampling-bias-corrected-neural-modeling-for-large-corpus-item-recommendations/" target="_blank" rel="noopener">Sampling-Bias-Corrected Neural Modeling for Large Corpus Item Recommendations</a>. RecSys 2019. Normalised embeddings, temperature and logQ.</li>
+    <li>Huang et al. <a href="https://arxiv.org/abs/2006.11632" target="_blank" rel="noopener">Embedding-based Retrieval in Facebook Search</a>. KDD 2020. Serving, ANN tuning and hard negatives in production.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

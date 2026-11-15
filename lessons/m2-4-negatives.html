@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Negatives and popularity bias</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m2-4">
+<article class="page">
+<h1>Negatives and popularity bias</h1>
+<p class="lede">A sampled softmax is only as good as its negatives. In-batch negatives are free and plentiful, and they carry a hidden penalty on popular items that can quietly halve retrieval quality.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>the main negative samplers (uniform, in-batch, mixed, hard) and what each costs;</li>
+    <li>why in-batch sampling penalises popular items in proportion to their popularity;</li>
+    <li>how accidental hits (false negatives) arise and how to mask them.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>The samplers</h2>
+<table>
+  <thead><tr><th>Sampler</th><th>Where negatives come from</th><th>Cost</th><th>Distribution \(Q\)</th></tr></thead>
+  <tbody>
+    <tr><td>Uniform</td><td>random catalog items</td><td>extra embedding lookups (and tower passes for feature-based item towers)</td><td>flat</td></tr>
+    <tr><td>In-batch</td><td>other examples' positives in the same batch</td><td>free: already computed</td><td>∝ popularity</td></tr>
+    <tr><td>Mixed</td><td>in-batch plus a shared set of uniform items</td><td>small</td><td>popularity + flat</td></tr>
+    <tr><td>Hard</td><td>items the current model scores high but the user didn't engage with</td><td>needs ANN search or a cache</td><td>model-dependent</td></tr>
+  </tbody>
+</table>
+<p>Uniform negatives have a quality problem: in a catalog of millions, a random item is almost always obviously wrong (a children's song for a metal fan), so it teaches little. In-batch negatives look like a perfect fix. They are free, and because they are other users' positives, they are real, plausible items. That is exactly where the trouble starts.</p>
+
+<h2>Who becomes a negative?</h2>
+<p>A batch of positives is a sample of the interaction log. An item that accounts for 1% of all interactions appears in about 1% of batch slots, so it is used as a negative for every other row of those batches. Its rate of being a negative is proportional to its popularity \(q(i)\). A uniform sampler uses every item at the same rate.</p>
+
+<div data-widget="inbatch"></div>
+
+<p>With a Zipf-shaped catalog (α = 1, which is close to many real logs), the most popular of 10,000 items is used as a negative about <strong>1,000× more often</strong> than a uniform sampler would use it, and item #5,000 about <strong>5× less often</strong>. The model receives a steady, popularity-proportional push against exactly the items users like most.</p>
+
+<h3>What the model learns</h3>
+<p>The sampled softmax pushes each negative down in proportion to how often it is sampled. Lesson 2.5 makes this precise: at convergence, the model learns</p>
+$$s(u, i) \approx \log p(i \mid u) - \log q(i) + \text{const}$$
+<p>instead of \(\log p(i \mid u)\). Every item's score is penalised by its log-popularity. Popular items that genuinely fit the user get ranked below obscure items that fit them slightly. Recommendations drift to the long tail, coverage goes up, and accuracy goes down.</p>
+
+<div data-widget="yambdaTwoTower" data-highlight="inbatch,mixed,uniform"></div>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>Plain in-batch softmax reached Recall@100 <b>0.056</b>, barely half of sampled softmax with uniform negatives (<b>0.105</b>), with the same model and data. Switch the chart to Coverage: in-batch has by far the widest coverage (0.73). This is the signature of popularity bias. The model avoids popular tracks, so it recommends a huge variety of tracks, mostly the wrong ones.</p>
+  <p>The effect is even stronger in sequential models. A Transformer trained with in-batch negatives and no correction scored Recall 0.025 at epoch 10, <b>below simply recommending the most popular tracks</b> (0.031).</p>
+</div>
+
+<h2>Remedy 1: mix in uniform negatives</h2>
+<p>Mixed negative sampling (Yang et al., 2020) adds a shared set of uniform items to the in-batch negatives. The uniform part covers the tail, and the effective sampling distribution is a blend that's less skewed. It's cheap: the uniform items are shared by the whole batch.</p>
+<div class="code" data-src="src/recsys/two_tower/models.py" data-href="$REPO/blob/main/src/recsys/two_tower/models.py">
+<pre><code class="language-python">class InBatchSoftmaxModel(TwoTower):
+    def compute_loss(self, user_repr, inputs):
+        logits = user_repr @ self.item_matrix[inputs["label"]].T            # (B, B): diagonal = positives
+        if self.num_uniform_negatives:
+            uniform = self._uniform_items(self.num_uniform_negatives, device=user_repr.device)
+            logits = torch.cat([logits, user_repr @ self.item_matrix[uniform].T], dim=1)
+        target = torch.arange(len(user_repr), device=user_repr.device)
+        return F.cross_entropy(logits, target)</code></pre>
+</div>
+<p>On Yambda, adding 2,048 uniform negatives lifted in-batch from 0.056 to <strong>0.088</strong>. That is a large improvement, but still well short of uniform-only (0.105), because the popular in-batch negatives still dominate the gradient. Mixing dilutes the bias. It does not remove it.</p>
+
+<h2>Remedy 2: correct for the sampler</h2>
+<p>If you know how much more often each item is sampled, you can subtract exactly that from its logit. This is logQ correction, the subject of the next lesson. Spoiler: it reached 0.108, the best two-tower result, at the cost of plain in-batch training.</p>
+
+<h2>Accidental hits</h2>
+<p>When two rows of a batch have the same positive item, the in-batch matrix contains that item as a "negative" for a row where it is actually the positive. The loss then pushes the item away from a user who just engaged with it. These <em>accidental hits</em> are rare for tail items and frequent for head items. In the widget's default setting, about 59% of rows share their positive with another row, which is the "rows with a duplicate positive" readout.</p>
+<p>The fix is a mask: set the logit to \(-\infty\) wherever a negative is the same item as the row's positive.</p>
+<div class="code" data-src="masking accidental hits">
+<pre><code class="language-python">labels = inputs["label"]                                   # (B,)
+logits = user_repr @ item_matrix[labels].T                 # (B, B)
+same = labels.unsqueeze(1) == labels.unsqueeze(0)          # (B, B) True where items match
+same.fill_diagonal_(False)                                 # keep the real positives
+logits = logits.masked_fill(same, float("-inf"))</code></pre>
+</div>
+
+<h2>Hard negatives</h2>
+<p>The opposite direction: deliberately choose negatives the model currently finds plausible, such as items ranked 100–500 by the current model that the user did not engage with. Facebook's embedding-based search found that hard negatives help when <em>mixed</em> with easy ones and hurt when used alone. Too many hard negatives are actually positives the user simply didn't see. Treat them as a later-stage optimisation once the sampler bias is handled.</p>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Every sampler has a distribution \(Q\), and the model learns relative to it. In-batch negatives are the right default for cost, but never use them uncorrected: at minimum mask accidental hits, and apply logQ correction.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions.</p>
+  <div class="quiz-q" data-answer="2">
+    <p>A model trained with plain in-batch negatives has much higher coverage than one trained with uniform negatives. The best explanation:</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">In-batch negatives are more diverse.</button>
+      <button class="quiz-opt">The model generalises better.</button>
+      <button class="quiz-opt">Popular items are over-sampled as negatives, so the model learns to rank them low and fills lists with tail items.</button>
+      <button class="quiz-opt">Coverage is computed differently for in-batch models.</button>
+    </div>
+    <div class="quiz-why">Higher coverage here is a symptom, not an achievement. Accuracy fell at the same time.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>Doubling the batch size with plain in-batch negatives:</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Gives more negatives per row but does not change their distribution. The popularity bias stays, and accidental hits become more common.</button>
+      <button class="quiz-opt">Removes the popularity bias, since more items are sampled.</button>
+      <button class="quiz-opt">Halves the cost per example.</button>
+      <button class="quiz-opt">Makes the negatives uniform.</button>
+    </div>
+    <div class="quiz-why">The sampler is "draw from the interaction log" at any batch size. Try it in the widget: the curve doesn't move, but the duplicate rate grows.</div>
+  </div>
+  <div class="quiz-q" data-answer="3">
+    <p>Why can a pool made only of hard negatives hurt?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">They are too expensive to compute.</button>
+      <button class="quiz-opt">They make the softmax too sharp.</button>
+      <button class="quiz-opt">They are always popular items.</button>
+      <button class="quiz-opt">Many high-scoring "negatives" are items the user would like but never saw. Training against them teaches the model to avoid good recommendations.</button>
+    </div>
+    <div class="quiz-why">"Not interacted" is not "disliked". The higher the model scores an unseen item, the more likely it is a false negative.</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Yang et al. <a href="https://research.google/pubs/mixed-negative-sampling-for-learning-two-tower-neural-networks-in-recommendations/" target="_blank" rel="noopener">Mixed Negative Sampling for Learning Two-tower Neural Networks in Recommendations</a>. WWW 2020.</li>
+    <li>Yi et al. <a href="https://research.google/pubs/sampling-bias-corrected-neural-modeling-for-large-corpus-item-recommendations/" target="_blank" rel="noopener">Sampling-Bias-Corrected Neural Modeling for Large Corpus Item Recommendations</a>. RecSys 2019.</li>
+    <li>Huang et al. <a href="https://arxiv.org/abs/2006.11632" target="_blank" rel="noopener">Embedding-based Retrieval in Facebook Search</a>. KDD 2020. Hard negative mining in practice.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="../assets/data/yambda.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

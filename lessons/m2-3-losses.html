@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Loss functions</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m2-3">
+<article class="page">
+<h1>Loss functions</h1>
+<p class="lede">The same two-tower model can be trained with a pointwise, a pairwise or a listwise loss. On real data that choice alone can double retrieval quality, so it pays to see exactly where each loss pushes the scores.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>the three families of retrieval losses: BCE, BPR and sampled softmax;</li>
+    <li>how their gradients distribute effort across negatives;</li>
+    <li>why listwise losses match how retrieval is used, with measured evidence.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>Three ways to say "the positive should win"</h2>
+<p>Let \(s^+ = r(u, i^+)\) be the positive's score and \(s_1, \dots, s_n\) the scores of \(n\) sampled negatives. Write \(\sigma\) for the sigmoid.</p>
+
+<h3>Pointwise: binary cross-entropy</h3>
+$$\mathcal{L}_{\text{BCE}} = -\log \sigma(s^+) - \frac{1}{n}\sum_{j=1}^{n} \log \sigma(-s_j)$$
+<p>Each score is judged on its own: positives should be above zero, negatives below. This is the natural loss for click prediction, where you need a calibrated probability. For retrieval it has a flaw. A negative already below zero gets almost no gradient, even if it is <em>above the positive</em>. BCE never asks whether the positive beats the negatives, only whether each one is on the correct side of zero.</p>
+
+<h3>Pairwise: BPR</h3>
+$$\mathcal{L}_{\text{BPR}} = -\log \sigma(s^+ - s_j)$$
+<p>Bayesian Personalized Ranking (Rendle et al., 2009) compares the positive with a sampled negative directly. Only the <em>difference</em> matters, and a pair that is badly ordered gets a large gradient. The classic form samples one negative per positive, which is cheap but slow to learn from: most random negatives are already easy.</p>
+
+<h3>Listwise: sampled softmax</h3>
+$$\mathcal{L}_{\text{softmax}} = -\log \frac{e^{s^+/\tau}}{e^{s^+/\tau} + \sum_j e^{s_j/\tau}}$$
+<p>The positive competes against all negatives at once, as in the full softmax of lesson 2.1 but over a sample. The gradient on negative \(j\) is proportional to its softmax probability, so the highest-scoring negatives, the ones actually threatening the positive's rank, absorb most of the push. The temperature \(\tau\) controls how sharply.</p>
+
+<h2>See the forces</h2>
+<div data-widget="losses"></div>
+<p>With the defaults, negative 1 scores 3.0, <em>above</em> the positive at 2.0, and that is the only thing that matters for the ranking. Look at the bars:</p>
+<ul>
+  <li><strong>BCE</strong> pushes all negatives down by similar amounts, scaled by how far above zero each one is, and spends noticeable effort on negative 2 (score 1.5), which is already below the positive.</li>
+  <li><strong>BPR</strong> (averaged over the four pairs here) puts most of the force on negative 1, the violating pair.</li>
+  <li><strong>Softmax</strong> concentrates even more strongly on negative 1. Negative 4 (−2.0) receives essentially nothing.</li>
+</ul>
+<p>Now drag negative 1 down to −3. Softmax moves its force to negative 2, the new strongest competitor. BCE keeps pushing negative 3 (score 0) almost as hard as before, even though it sits two points below the positive and can't affect the ranking. That is effort spent on calibration, which retrieval doesn't need.</p>
+
+<div class="callout takeaway">
+  <div class="callout-title">Why listwise wins for retrieval</div>
+  <p>Retrieval is used as "take the top K". A loss that measures exactly that, whether the positive outranks the others, spends its gradient on the mistakes that would change the top K. Pointwise losses spend it on calibration, which no one downstream uses.</p>
+</div>
+
+<h2>What it looks like on real data</h2>
+<div data-widget="yambdaTwoTower" data-highlight="bce,bpr,uniform"></div>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>Same model, same data, same epoch. Only the loss differs. <b>BCE</b> with 2,048 uniform negatives reaches Recall@100 0.051. <b>BPR</b> with one negative reaches 0.063. <b>Sampled softmax</b> with the same 2,048 uniform negatives reaches 0.105, twice BCE. The loss mattered more than any architectural change in the project.</p>
+  <p>Switch the chart to Coverage: BPR and BCE also have the lowest coverage. Losses that don't make items compete fall back on the easy answer, which is popular items.</p>
+</div>
+
+<h2>The code</h2>
+<p>All three share the user tower. They differ only in how they turn scores into a loss.</p>
+<div class="code" data-src="src/recsys/two_tower/models.py" data-href="$REPO/blob/main/src/recsys/two_tower/models.py">
+<pre><code class="language-python">class BCEModel(TwoTower):
+    def compute_loss(self, user_repr, inputs):
+        pos = self._positive_scores(user_repr, inputs["label"])
+        negatives = self._uniform_items(len(user_repr), self.num_negatives, device=user_repr.device)
+        neg = self._per_user_scores(user_repr, negatives)
+        return -(F.logsigmoid(pos).mean() + F.logsigmoid(-neg).mean())
+
+
+class BPRModel(TwoTower):
+    def compute_loss(self, user_repr, inputs):
+        pos = self._positive_scores(user_repr, inputs["label"])
+        negatives = self._uniform_items(len(user_repr), device=user_repr.device)
+        neg = self._positive_scores(user_repr, negatives)
+        return -F.logsigmoid(pos - neg).mean()
+
+
+class SampledSoftmaxModel(TwoTower):
+    def compute_loss(self, user_repr, inputs):
+        pos = self._positive_scores(user_repr, inputs["label"]).unsqueeze(1)
+        negatives = self._uniform_items(len(user_repr), self.num_negatives, device=user_repr.device)
+        neg = self._per_user_scores(user_repr, negatives)
+        logits = torch.cat([pos, neg], dim=1)          # positive is column 0
+        target = torch.zeros(len(user_repr), dtype=torch.long, device=user_repr.device)
+        return F.cross_entropy(logits, target)</code></pre>
+</div>
+<p>Note the cross-entropy trick: put the positive in column 0 and use target 0 for every row. This is the standard way to write any sampled softmax in a framework that only offers <code>cross_entropy</code>.</p>
+
+<h2>Practical notes</h2>
+<ul>
+  <li><strong>Temperature.</strong> With unnormalised dot products the scale is learned, and \(\tau\) can stay 1. With cosine scores, which lie in [−1, 1], a \(\tau\) of 0.05–0.1 is required, otherwise the softmax is nearly uniform and gradients are tiny.</li>
+  <li><strong>Number of negatives.</strong> Softmax quality grows with the number of negatives, with diminishing returns. A few thousand shared negatives is a common sweet spot.</li>
+  <li><strong>Pointwise still has a place.</strong> For ranking, where predicted probabilities are combined and calibrated, BCE is the default (Module 3).</li>
+</ul>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions.</p>
+  <div class="quiz-q" data-answer="1">
+    <p>Positive score 2.0, one negative at 3.0, all other negatives far below zero. Which loss has the largest share of its gradient on the 3.0 negative?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">BCE</button>
+      <button class="quiz-opt">Sampled softmax</button>
+      <button class="quiz-opt">All the same.</button>
+      <button class="quiz-opt">None; it is already a confident negative.</button>
+    </div>
+    <div class="quiz-why">Softmax gradients are proportional to each negative's probability, and the 3.0 negative holds most of it. BCE treats it as just another negative that should be below zero.</div>
+  </div>
+  <div class="quiz-q" data-answer="3">
+    <p>Why is BPR with one uniform negative per positive slow to learn?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">The sigmoid saturates.</button>
+      <button class="quiz-opt">It needs calibrated scores.</button>
+      <button class="quiz-opt">It can't use GPU parallelism.</button>
+      <button class="quiz-opt">A random item is almost always an easy negative, so most pairs are already ordered correctly and give near-zero gradient.</button>
+    </div>
+    <div class="quiz-why">The informative pairs are the rare ones where a plausible item outranks the positive. Many negatives per positive, or harder negatives, find them more often.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>You switch from dot product to cosine scores and training stalls at a high loss. The first thing to check:</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">The temperature. Cosine scores in [−1, 1] need τ ≈ 0.05–0.1 to make the softmax sharp enough.</button>
+      <button class="quiz-opt">The learning rate is too high.</button>
+      <button class="quiz-opt">The number of negatives.</button>
+      <button class="quiz-opt">The ANN index.</button>
+    </div>
+    <div class="quiz-why">At τ = 1 the logits differ by at most 2, so even a perfect model has a high loss and weak gradients.</div>
+  </div>
+</section>
+
+<section class="check">
+  <h2>Exercise</h2>
+  <div class="exercise">
+    <h3><span class="x-num">2.3</span>Shared negatives</h3>
+    <p><code>SampledSoftmaxModel</code> draws 2,048 negatives <em>per user</em>, a gather of B × 2,048 embeddings. Rewrite it so the whole batch shares one set of 2,048 uniform negatives. What is the cost per step before and after, and does sharing change what the model learns?</p>
+    <details><summary>Hint</summary><div>Shared negatives turn a batched matrix-vector product into one matrix multiply: <code>user_repr @ E[negatives].T</code>.</div></details>
+    <details><summary>Solution</summary><div>
+<pre><code class="language-python">def compute_loss(self, user_repr, inputs):
+    pos = self._positive_scores(user_repr, inputs["label"]).unsqueeze(1)
+    negatives = self._uniform_items(self.num_negatives, device=user_repr.device)
+    neg = user_repr @ self.item_matrix[negatives].T             # (B, n)
+    logits = torch.cat([pos, neg], dim=1)
+    return F.cross_entropy(logits, torch.zeros(len(pos), dtype=torch.long, device=pos.device))</code></pre>
+      <p>Gathered rows drop from B·n to n (B = 2,048 gives 2,048× fewer lookups), and the FLOPs are the same. Each user still sees n uniform negatives, so the expected gradient is unchanged. The negatives are just correlated across rows within a step. With uniform sampling there's no bias to correct, but an item's own positive can occasionally appear among the shared negatives, and masking those collisions is good hygiene.</p>
+    </div></details>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Rendle, Freudenthaler, Gantner, Schmidt-Thieme. <a href="https://arxiv.org/abs/1205.2618" target="_blank" rel="noopener">BPR: Bayesian Personalized Ranking from Implicit Feedback</a>. UAI 2009.</li>
+    <li>Wu et al. <a href="https://arxiv.org/abs/2201.02327" target="_blank" rel="noopener">On the Effectiveness of Sampled Softmax Loss for Item Recommendation</a>. TOIS 2024.</li>
+    <li>Klenitskiy, Vasilev. <a href="https://arxiv.org/abs/2309.07602" target="_blank" rel="noopener">Turning Dross Into Gold Loss: is BERT4Rec really better than SASRec?</a> RecSys 2023. The same architecture with a softmax loss changes the conclusion.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="../assets/data/yambda.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

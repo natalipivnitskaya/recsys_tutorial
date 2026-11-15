@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recommender Systems</title>
+<meta name="description" content="An interactive course on recommender systems, from the funnel and offline metrics to two-tower retrieval, ranking and generative recommenders.">
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/css/course.css">
+</head>
+<body data-root="./" data-page="" data-kind="home">
+<article class="page wide">
+  <section class="hero">
+    <div class="lesson-kicker"><span class="tag">course</span><span>interactive · runnable · grounded in real experiments</span></div>
+    <h1>Recommender systems, from first principles to production</h1>
+    <p class="lede">How the systems behind music, video and shopping feeds actually work. Every idea comes with a widget you can play with, code you can run, and evidence from real experiments, so you learn not only what each technique does but when it matters.</p>
+    <div class="hero-cta">
+      <a class="btn primary" href="lessons/m0-1-funnel.html">Start with M0 →</a>
+      <a class="btn" href="lessons/m2-1-classification.html">Jump to two-tower retrieval</a>
+    </div>
+  </section>
+
+  <div class="pillars">
+    <div class="pillar"><b>Interactive, not illustrated</b><p>Widgets compute for real: train a softmax in your browser, drag a user through embedding space, watch in-batch sampling bias appear.</p></div>
+    <div class="pillar"><b>Evidence over folklore</b><p>"On Yambda" boxes show what each technique did on 157K tracks and 81K users of real music data, including the results that surprised us.</p></div>
+    <div class="pillar"><b>Code you can lift</b><p>Short, tested PyTorch for every loss and model, linked to a full open-source project you can run end to end.</p></div>
+    <div class="pillar"><b>Ready for the interview</b><p>Each lesson ends with the questions interviewers actually ask, a self-check, and exercises with hidden solutions.</p></div>
+  </div>
+
+  <h2 class="section-title">Curriculum</h2>
+  <div class="modules" id="module-list"></div>
+
+  <h2 class="section-title">About the Yambda examples</h2>
+  <p style="max-width:44em;color:var(--ink-2)">Yambda is an open dataset of music listening and likes from Yandex Music, with almost 5 billion events from a million users. The companion project <a href="$REPO" target="_blank" rel="noopener">yambda-recsys</a> runs the methods from this course on it under one evaluation protocol. The lessons quote it where a real number says more than a paragraph. You don't need the data to follow the course.</p>
+</article>
+<script defer src="assets/js/course.js"></script>
+</body>
+</html>

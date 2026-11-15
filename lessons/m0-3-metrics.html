@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Offline evaluation</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m0-3">
+<article class="page">
+<h1>Offline evaluation</h1>
+<p class="lede">You will train dozens of models before one reaches users. Offline metrics decide which ones get that chance, so you need to know exactly what each metric rewards and what it quietly ignores.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>HitRate, Precision, Recall, nDCG and MRR at K, with their exact definitions;</li>
+    <li>why accuracy alone is not enough, and how coverage catches degenerate models;</li>
+    <li>how ranking is evaluated differently from retrieval;</li>
+    <li>the traps that make offline numbers lie.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>Top-K metrics for one user</h2>
+<p>A retrieval model produces a ranked list \(R_u = (r_1, r_2, \dots)\) for each user. The test period gives a set \(T_u\) of items the user actually engaged with. Every top-K metric compares the first \(K\) positions of \(R_u\) with \(T_u\). Let \(\text{rel}_k = 1\) if \(r_k \in T_u\), and 0 otherwise.</p>
+
+<table>
+  <thead><tr><th>Metric</th><th>Definition</th><th>Answers</th></tr></thead>
+  <tbody>
+    <tr><td>HitRate@K</td><td>\(\mathbb{1}\left[\sum_{k \le K} \text{rel}_k > 0\right]\)</td><td>Did we get <em>anything</em> right?</td></tr>
+    <tr><td>Precision@K</td><td>\(\frac{1}{K}\sum_{k \le K} \text{rel}_k\)</td><td>What share of the list is good?</td></tr>
+    <tr><td>Recall@K</td><td>\(\frac{1}{\min(|T_u|, K)}\sum_{k \le K} \text{rel}_k\)</td><td>What share of the good items did we find?</td></tr>
+    <tr><td>nDCG@K</td><td>\(\frac{\sum_{k \le K} \text{rel}_k / \log_2(k+1)}{\sum_{k \le \min(|T_u|,K)} 1/\log_2(k+1)}\)</td><td>Are the good items near the top?</td></tr>
+    <tr><td>MRR@K</td><td>\(1 / \text{rank of first hit}\)</td><td>How far down is the first good item?</td></tr>
+  </tbody>
+</table>
+
+<p>Two details matter more than they look. First, Recall here is normalised by \(\min(|T_u|, K)\), not by \(|T_u|\): a user with 300 test likes can't have more than 100 of them in a top-100 list, so a perfect list should score 1. Libraries differ on this, so check before comparing numbers across papers. Second, every metric is averaged <em>over users</em>, so a heavy user and a light user count equally.</p>
+
+<div data-widget="metrics"></div>
+
+<p>Try this in the widget: put one hit at position 1, then move it to position 10. HitRate and Recall don't change. nDCG and MRR drop sharply. For retrieval, where the ranker will reorder the candidates anyway, position barely matters and Recall@K is the right primary metric. For the final list, position is everything.</p>
+
+<div class="code" data-src="src/recsys/metrics.py" data-href="$REPO/blob/main/src/recsys/metrics.py">
+<pre><code class="language-python">_DISCOUNTS = 1.0 / np.log2(np.arange(2, 10_002))
+
+def user_metrics(targets, candidates, topk):
+    relevant = set(targets)
+    hits = np.fromiter((c in relevant for c in candidates[:topk]), dtype=np.float64)
+    n_ideal = min(len(relevant), topk)
+    if n_ideal == 0:
+        return {"hitrate": 0.0, "recall": 0.0, "ndcg": 0.0}
+
+    dcg = float(hits @ _DISCOUNTS[: len(hits)])
+    idcg = float(_DISCOUNTS[:n_ideal].sum())
+    return {
+        "hitrate": float(hits.any()),
+        "recall": float(hits.sum()) / n_ideal,
+        "ndcg": dcg / idcg,
+    }</code></pre>
+</div>
+
+<h2>Accuracy is not the whole story</h2>
+<p>A model can score well by recommending the same hundred blockbusters to everyone. Users then see a narrow, stale catalog, new items never get exposure, and the long tail that makes a service unique goes unused. <strong>Catalog coverage</strong> catches this:</p>
+$$\text{Coverage@K} = \frac{\left|\bigcup_u R_u^{(K)}\right|}{|\mathcal{I}|}$$
+<p>It is the share of the catalog that appears in at least one user's top-K. It is not a goal in itself. A random recommender has perfect coverage. Its value is as a <em>second axis</em>: compare models on accuracy, then check that a gain didn't come from collapsing onto popular items.</p>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>Two baselines show why one axis is not enough. <b>TopPop</b>, the 100 most-liked tracks for everyone, gets Recall@100 0.031 with coverage 0.0006. <b>Content similarity</b>, which recommends tracks that sound like your recent likes, gets almost the same recall (0.031) with coverage 0.91. Same accuracy, opposite behaviour. The best models in the course land in between: two-tower with logQ correction reaches 0.108 recall at 0.43 coverage.</p>
+</div>
+
+<p>Other beyond-accuracy metrics you will meet: <em>novelty</em> (how unpopular the recommended items are), <em>intra-list diversity</em> (how different the items in one list are), and <em>serendipity</em>. They mostly matter at the reranking stage (Module 8).</p>
+
+<h2>Evaluating a ranker</h2>
+<p>A ranker doesn't produce a top-K from the catalog. It orders a given set of candidates. So it is evaluated on how well its scores order items the user actually saw:</p>
+<ul>
+  <li><strong>AUC</strong>: the probability that a random positive scores above a random negative, computed over all impressions.</li>
+  <li><strong>GAUC</strong>: AUC computed per user (or per session), then averaged. A global AUC can be high just because the model separates active users from inactive ones, which tells you nothing about ordering items within one user's feed.</li>
+  <li><strong>Pairwise accuracy on neighbouring events</strong>: take two consecutive impressions of the same user with different labels. The pair counts as correct if the positive one scored higher. This is the tightest version of "within one user, at one moment".</li>
+  <li><strong>Log loss and calibration</strong>: when the score is used as a probability, for example in ads auctions or when combining heads, the scores must be calibrated, not only correctly ordered.</li>
+</ul>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>The ranking experiments use pairwise accuracy on neighbouring listens at most 15 minutes apart. Random scoring gets 0.5. A neat consequence: listens whose label matches <em>both</em> neighbours can never form a pair, so they can be dropped from evaluation without changing the metric. On Yambda that drops about 70% of the listens.</p>
+</div>
+
+<h2>Five ways offline numbers lie</h2>
+<ol>
+  <li><strong>Sampled metrics.</strong> Ranking the positive against 100 random negatives instead of the full catalog is cheap, but it can change which model looks best (Krichene and Rendle, 2020). Evaluate against the full catalog. A matrix multiply against 157K items takes seconds on a GPU.</li>
+  <li><strong>Leaky splits.</strong> See the previous lesson.</li>
+  <li><strong>Short lists.</strong> If one model returns 40 items and another returns 100, Recall@100 compares unequal lists. Pad short lists, for example with popular items, so every method is compared on full lists.</li>
+  <li><strong>Seen items.</strong> Decide whether items already in the user's history may be recommended. In music, re-listening is normal. In e-commerce, recommending what was just bought is usually a bug. Apply the same rule to every model.</li>
+  <li><strong>Noise.</strong> Two runs of the same model with different seeds can differ by more than the gap you're excited about. On Yambda, the same Transformer configuration differed by about 0.002 Recall between runs. Report spread across seeds, or at least know it.</li>
+</ol>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Use Recall@K for retrieval, nDCG and pairwise accuracy or GAUC for ranking, and always report coverage next to accuracy. Score against the full catalog and know your run-to-run noise. Offline metrics only predict online ones if the protocol imitates deployment.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions.</p>
+  <div class="quiz-q" data-answer="2">
+    <p>A change moves a user's single hit from position 3 to position 1 in a top-100 list. Which metric does <em>not</em> change?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">nDCG@100</button>
+      <button class="quiz-opt">MRR@100</button>
+      <button class="quiz-opt">Recall@100</button>
+      <button class="quiz-opt">All of them change.</button>
+    </div>
+    <div class="quiz-why">Recall (and HitRate and Precision) count hits inside the cutoff regardless of position. That is the reason they suit retrieval, whose order will be redone by the ranker.</div>
+  </div>
+  <div class="quiz-q" data-answer="1">
+    <p>A ranker has global AUC 0.80 but GAUC 0.55. The most likely explanation is:</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">The model is miscalibrated.</button>
+      <button class="quiz-opt">The model mostly separates users (active users click everything) rather than items within a user's feed.</button>
+      <button class="quiz-opt">GAUC is computed incorrectly; it is always higher than AUC.</button>
+      <button class="quiz-opt">The test set is too small.</button>
+    </div>
+    <div class="quiz-why">Global AUC mixes pairs across users. User-level features (activity, tenure) can separate those pairs without saying anything about which item this user prefers, which is the actual product question.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>Model A: Recall@100 0.10, coverage 0.70. Model B: Recall@100 0.11, coverage 0.05. What should you do?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Look at B's recommendations. Its gain probably comes from concentrating on popular items, so check per-segment metrics (head vs tail items, new vs heavy users) and test online if B still looks better.</button>
+      <button class="quiz-opt">Ship B; it has higher recall.</button>
+      <button class="quiz-opt">Ship A; coverage matters more than recall.</button>
+      <button class="quiz-opt">Average the two metrics and pick the higher.</button>
+    </div>
+    <div class="quiz-why">Neither number decides on its own. A 14× coverage drop for 10% more recall is a red flag that needs explaining, but popularity can also be legitimately predictive. Break the metrics down by segment.</div>
+  </div>
+</section>
+
+<section class="check">
+  <h2>Exercise</h2>
+  <div class="exercise">
+    <h3><span class="x-num">0.3</span>Pairwise accuracy</h3>
+    <p>Write <code>pairwise_accuracy(scores, labels, user, ts, max_gap)</code>. Events are sorted by (user, ts). For each pair of <em>adjacent</em> events of the same user at most <code>max_gap</code> apart with different labels, count 1 if the positive scores higher, 0.5 for a tie, and 0 otherwise. Return the mean over pairs. Use NumPy, without a Python loop over events.</p>
+    <details><summary>Hint</summary><div>Compare each row with the next row: <code>a = slice(None, -1)</code> and <code>b = slice(1, None)</code>. Build a boolean mask of valid pairs, then compute the sign of (score of positive − score of negative).</div></details>
+    <details><summary>Solution</summary><div>
+<pre><code class="language-python">def pairwise_accuracy(scores, labels, user, ts, max_gap):
+    a, b = slice(None, -1), slice(1, None)
+    valid = (user[a] == user[b]) &amp; (ts[b] - ts[a] &lt;= max_gap) &amp; (labels[a] != labels[b])
+    # orient every pair so that d = score(positive) - score(negative)
+    d = np.where(labels[a] &gt; labels[b], scores[a] - scores[b], scores[b] - scores[a])[valid]
+    return float(((d &gt; 0) + 0.5 * (d == 0)).mean())</code></pre>
+    </div></details>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Krichene, Rendle. <a href="https://arxiv.org/abs/2010.10164" target="_blank" rel="noopener">On Sampled Metrics for Item Recommendation</a>. KDD 2020.</li>
+    <li>Järvelin, Kekäläinen. <a href="https://dl.acm.org/doi/10.1145/582415.582418" target="_blank" rel="noopener">Cumulated gain-based evaluation of IR techniques</a>. TOIS 2002. The origin of nDCG.</li>
+    <li>Zhou et al. <a href="https://arxiv.org/abs/1706.06978" target="_blank" rel="noopener">Deep Interest Network for Click-Through Rate Prediction</a>. KDD 2018. Uses GAUC as its main offline metric.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

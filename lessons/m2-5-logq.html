@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>logQ correction</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m2-5">
+<article class="page">
+<h1>logQ correction</h1>
+<p class="lede">One subtraction per logit turns the cheapest sampler into the best one. This lesson derives why it works, lets you watch it work, and shows how to estimate the correction in a system that never stops streaming.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>why subtracting \(\log Q(j)\) makes a sampled softmax behave like the full one;</li>
+    <li>what an uncorrected in-batch model converges to, demonstrated live;</li>
+    <li>how to implement it, including in sequence models;</li>
+    <li>how to estimate item frequencies on a stream with no fixed vocabulary.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>The derivation in three lines</h2>
+<p>The full softmax needs the normaliser \(Z = \sum_{j \in \mathcal{I}} e^{s_j}\). Write it as an expectation under any sampling distribution \(Q\) that covers the catalog:</p>
+$$Z = \sum_{j} Q(j)\, \frac{e^{s_j}}{Q(j)} = \mathbb{E}_{j \sim Q}\!\left[ e^{\,s_j - \log Q(j)} \right] \approx \frac{1}{n}\sum_{j \in N} e^{\,s_j - \log Q(j)}$$
+<p>So a sample of \(n\) negatives from \(Q\) estimates \(Z\) correctly <em>if each sampled logit is shifted by \(-\log Q(j)\)</em>. (The \(1/n\) is a constant and drops out of the softmax.) This is importance sampling. Items that are sampled often get their contribution scaled down, and rare items get theirs scaled up.</p>
+<p>The corrected sampled softmax is therefore</p>
+$$\mathcal{L} = -\log \frac{e^{\,s(u, i^+) - \log Q(i^+)}}{\sum_{j \in \text{batch}} e^{\,s(u, j) - \log Q(j)}}$$
+<p>For in-batch negatives, \(Q(j)\) is the item's share of interactions \(q(j)\), and since the positive is itself drawn from the batch, its logit is corrected too. Without the correction, the model learns to fill the gap itself, by lowering every item's score by roughly \(\log q(j)\). That is the popularity penalty of the previous lesson, now with an exact formula.</p>
+
+<div class="callout catch">
+  <div class="callout-title">Correct in training only</div>
+  <p>The correction belongs to the <em>loss</em>, not the model. At serving time you score with the raw \(s(u, i)\). Subtracting \(\log q\) at inference would bring back the very popularity penalty you just removed. And with uniform negatives \(\log Q\) is the same constant for every item, so the correction does nothing. That's why uniform sampling is unbiased without it.</p>
+</div>
+
+<h2>Watch it learn</h2>
+<p>The widget trains a toy model with 30 items whose popularity follows a Zipf law, and no personalisation: the true probability of each item is just its popularity. The ideal model therefore scores items by \(\log p(i)\) (the dashed marks). Each mode starts from random scores and runs real SGD steps on batches of 32 in your browser.</p>
+
+<div data-widget="logq"></div>
+
+<p>Three outcomes, worth trying in order:</p>
+<ul>
+  <li><strong>In-batch.</strong> The scores flatten to zero: the model learns \(\log p - \log q = 0\) for every item, so it cannot tell a hit from an obscure track. The top-5 becomes random.</li>
+  <li><strong>In-batch + logQ.</strong> The scores line up with the dashed targets almost immediately: correlation 1.00, top-5 exact. It uses the same batches and the same cost.</li>
+  <li><strong>Full softmax.</strong> It converges to the same answer, more slowly on rare items (their gradient is small), at a cost that grows with the catalog.</li>
+</ul>
+<p>In a real model the user signal is added on top, \(\log p(i \mid u)\) rather than \(\log p(i)\), but the popularity term is exactly what this toy isolates. Uncorrected, every user's scores are shifted by \(-\log q(i)\), and that shift is the same for all users. No amount of personalisation can undo it.</p>
+
+<div data-widget="yambdaTwoTower" data-highlight="inbatch,inbatch-logq"></div>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>With logQ correction, in-batch softmax went from Recall@100 <b>0.056 to 0.108</b>, the best two-tower result in the project, ahead of uniform negatives (0.105) and full softmax (0.099), at the cost of plain in-batch training. Coverage fell from 0.73 to <b>0.43</b>, and that is expected. Popular tracks are no longer unfairly penalised, so they return to the lists where they belong.</p>
+  <p>In the sequential Transformer the gap was larger: <b>0.025 without logQ vs 0.107</b> with it at epoch 10. The more capacity a model has, the more completely it learns the bias.</p>
+</div>
+
+<h2>Implementation</h2>
+<p>For the bag-of-items two-tower model, it is one extra term:</p>
+<div class="code" data-src="src/recsys/two_tower/models.py" data-href="$REPO/blob/main/src/recsys/two_tower/models.py">
+<pre><code class="language-python">class InBatchLogQModel(TwoTower):
+    """In-batch softmax with logQ correction: r(u, i) - log q(i)."""
+
+    def __init__(self, num_items, embedding_dim, log_q):
+        super().__init__(num_items, embedding_dim)
+        self.register_buffer("log_q", log_q.float())
+
+    def compute_loss(self, user_repr, inputs):
+        labels = inputs["label"]
+        logits = user_repr @ self.item_matrix[labels].T - self.log_q[labels].unsqueeze(0)
+        return F.cross_entropy(logits, torch.arange(len(user_repr), device=user_repr.device))
+
+
+def item_log_frequencies(item_ids, num_items, eps=1e-12):
+    counts = np.bincount(item_ids, minlength=num_items).astype(np.float64)
+    return torch.from_numpy(np.log(counts / counts.sum() + eps)).float()</code></pre>
+</div>
+<p>In a sequence model every position is a training example. A common pattern samples one shared pool of negatives from the batch's targets, corrects both positive and negative logits, and masks accidental hits:</p>
+<div class="code" data-src="src/recsys/sequential/models.py" data-href="$REPO/blob/main/src/recsys/sequential/models.py">
+<pre><code class="language-python">def compute_loss(self, hidden, mask, targets):
+    """hidden (B, S, D), mask and padded targets (B, S) -> mean loss over valid positions."""
+    sampled = torch.multinomial(mask.flatten().float(), self.num_negatives, replacement=True)
+    negatives = targets.flatten()[sampled]          # drawn from targets: Q = popularity
+
+    pos = (hidden * self.item_matrix[targets]).sum(-1, keepdim=True)
+    neg = hidden @ self.item_matrix[negatives].T
+    if self.log_q is not None:
+        pos = pos - self.log_q[targets].unsqueeze(-1)
+        neg = neg - self.log_q[negatives]
+    neg = neg.masked_fill(targets.unsqueeze(-1) == negatives, float("-inf"))   # accidental hits
+
+    logits = torch.cat([pos, neg], dim=-1)
+    loss = -F.log_softmax(logits, dim=-1)[..., 0]
+    return (loss * mask).sum() / mask.sum()</code></pre>
+</div>
+
+<h2>Estimating \(q\) on a stream</h2>
+<p>Counting over a fixed training set is easy. Production retrieval models train continuously on a stream, the catalog changes every hour, and there's no vocabulary to index counts by. Yi et al. (2019) estimate the frequency from the <em>gap between appearances</em>: if an item shows up in a batch every \(\delta\) steps on average, its per-step sampling probability is about \(1/\delta\).</p>
+<div class="code" data-src="streaming frequency estimation (after Yi et al., 2019)">
+<pre><code class="language-python"># hash_ids: any stable integer hash of item ids, e.g. multiply-shift
+class StreamingFrequency:
+    """Per-item sampling probability from the average gap between sightings, in O(H) memory."""
+
+    def __init__(self, num_buckets=2**22, alpha=0.01):
+        self.last_step = torch.zeros(num_buckets)      # A[h]: step the bucket was last seen
+        self.gap = torch.ones(num_buckets)             # B[h]: running average gap
+        self.alpha = alpha
+        self.num_buckets = num_buckets
+
+    def update(self, item_ids, step):
+        h = hash_ids(item_ids) % self.num_buckets
+        self.gap[h] = (1 - self.alpha) * self.gap[h] + self.alpha * (step - self.last_step[h])
+        self.last_step[h] = step
+
+    def log_q(self, item_ids):
+        h = hash_ids(item_ids) % self.num_buckets
+        return -torch.log(self.gap[h])                 # q ≈ 1 / gap</code></pre>
+</div>
+<p>Hash collisions make some rare items look more frequent. The paper reduces that by keeping several hash arrays and taking the largest gap, in the spirit of a count-min sketch. The exponential moving average lets the estimate follow trends: an item that suddenly goes viral sees its gap shrink within a few hundred steps.</p>
+
+<div class="callout interview">
+  <div class="callout-title">In the interview</div>
+  <p>A strong answer covers four points: in-batch negatives are sampled proportionally to popularity; uncorrected, the model learns \(\log p - \log q\); fix it by subtracting \(\log q\) from the logits during training only; in streaming training, estimate \(q\) with the hashed gap estimator. Mentioning accidental-hit masking is a bonus.</p>
+</div>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>In-batch softmax + logQ correction + accidental-hit masking is the default recipe for training retrieval models. It costs one buffer of log-frequencies and a subtraction, and on real data it is often the single largest improvement available.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions.</p>
+  <div class="quiz-q" data-answer="1">
+    <p>Where should \(\log q(i)\) be subtracted?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">From the scores at serving time.</button>
+      <button class="quiz-opt">From the logits inside the training loss, for both the positive and the negatives.</button>
+      <button class="quiz-opt">Only from the negatives' logits.</button>
+      <button class="quiz-opt">From the item embeddings after training.</button>
+    </div>
+    <div class="quiz-why">The correction removes the sampler's influence on what the model learns. With in-batch sampling the positive comes from the same distribution, so it is corrected too. At serving time there is no sampler, so there is nothing to correct.</div>
+  </div>
+  <div class="quiz-q" data-answer="3">
+    <p>With uniform negatives over the whole catalog, logQ correction:</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Is essential.</button>
+      <button class="quiz-opt">Hurts accuracy.</button>
+      <button class="quiz-opt">Should use the popularity of each item.</button>
+      <button class="quiz-opt">Has no effect: \(\log Q\) is the same constant for every item and cancels in the softmax.</button>
+    </div>
+    <div class="quiz-why">Softmax is invariant to adding the same constant to all logits. The correction only matters when \(Q\) differs across items.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>After adding logQ, coverage drops from 0.73 to 0.43 while recall doubles. Is the coverage drop a problem?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Not by itself: the old coverage came from a bias that pushed popular items out. If the tail matters for the product, address it at reranking or with explicit exploration rather than by keeping a biased loss.</button>
+      <button class="quiz-opt">Yes. Revert the change.</button>
+      <button class="quiz-opt">Yes. Increase the batch size to restore coverage.</button>
+      <button class="quiz-opt">It means the correction was applied twice.</button>
+    </div>
+    <div class="quiz-why">Keeping a known-biased loss to get diversity is the wrong tool. Diversity belongs in reranking (Module 8), where you can control it on purpose.</div>
+  </div>
+</section>
+
+<section class="check">
+  <h2>Exercise</h2>
+  <div class="exercise">
+    <h3><span class="x-num">2.5</span>logQ for mixed negatives</h3>
+    <p>A batch of B rows uses in-batch negatives plus M shared uniform negatives over a catalog of size |I|. Derive the correction for an item \(j\) in the combined pool, and modify <code>InBatchSoftmaxModel</code> from lesson 2.4 to apply it.</p>
+    <details><summary>Hint</summary><div>What matters is the expected number of times item \(j\) appears in the pool. Add the contributions of the two sources.</div></details>
+    <details><summary>Solution</summary><div>
+      <p>Item \(j\) appears in the in-batch part about \(B\,q(j)\) times and in the uniform part \(M/|\mathcal{I}|\) times. The correction is \(\log\!\big(B\,q(j) + M/|\mathcal{I}|\big)\), applied to every column, whichever source the column came from:</p>
+<pre><code class="language-python"># assumes a log_q buffer registered as in InBatchLogQModel
+def compute_loss(self, user_repr, inputs):
+    labels = inputs["label"]
+    uniform = self._uniform_items(self.num_uniform_negatives, device=user_repr.device)
+    pool = torch.cat([labels, uniform])                          # (B + M,)
+    B, M, N = len(labels), len(uniform), self.item_matrix.shape[0]
+    log_count = torch.log(B * self.log_q[pool].exp() + M / N)
+    logits = user_repr @ self.item_matrix[pool].T - log_count    # (B, B + M)
+    same = labels.unsqueeze(1) == pool.unsqueeze(0)
+    same[torch.arange(B), torch.arange(B)] = False               # keep the real positives
+    logits = logits.masked_fill(same, float("-inf"))
+    return F.cross_entropy(logits, torch.arange(B, device=labels.device))</code></pre>
+      <p>For head items the in-batch term dominates and you recover plain logQ. For tail items the uniform term dominates, so they're no longer boosted by a near-zero \(q\), which is the variance problem that pure logQ has for very rare items.</p>
+    </div></details>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Yi et al. <a href="https://research.google/pubs/sampling-bias-corrected-neural-modeling-for-large-corpus-item-recommendations/" target="_blank" rel="noopener">Sampling-Bias-Corrected Neural Modeling for Large Corpus Item Recommendations</a>. RecSys 2019. The logQ correction and the streaming frequency estimator.</li>
+    <li>Bengio, Senécal. <a href="https://ieeexplore.ieee.org/document/4443871" target="_blank" rel="noopener">Adaptive Importance Sampling to Accelerate Training of a Neural Probabilistic Language Model</a>. IEEE TNN 2008.</li>
+    <li>Yang et al. <a href="https://research.google/pubs/mixed-negative-sampling-for-learning-two-tower-neural-networks-in-recommendations/" target="_blank" rel="noopener">Mixed Negative Sampling for Learning Two-tower Neural Networks in Recommendations</a>. WWW 2020.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="../assets/data/yambda.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

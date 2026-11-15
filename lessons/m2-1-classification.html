@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Retrieval as extreme classification</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m2-1">
+<article class="page">
+<h1>Retrieval as extreme classification</h1>
+<p class="lede">"Which item will this user engage with next?" is a classification problem with one class per item: millions of classes. Framing retrieval this way gives a clean objective. It also exposes the one term, the softmax normaliser, that every technique in this module exists to tame.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>how next-item prediction turns into a softmax over the catalog;</li>
+    <li>what the gradient of that softmax does, and why it is expensive;</li>
+    <li>the family of approximations (sampled softmax, negative sampling) and what they cost in bias.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>From "recommend" to "classify"</h2>
+<p>Take a user's interaction history in time order, \(i_1, i_2, \dots, i_L\). Every prefix gives a training example: given what the user did up to step \(t\), predict \(i_{t+1}\). A history of length \(L\) gives \(L-1\) examples, and all of them come from logs you already have, with no labelling.</p>
+<p>Let \(\mathbf{u}_t\) be a vector summarising the user after step \(t\), and \(\mathbf{e}_i\) an embedding per item. The model's belief that item \(i\) comes next is a softmax over all items:</p>
+$$p(i \mid u_t) = \frac{\exp(\langle \mathbf{u}_t, \mathbf{e}_i \rangle)}{\sum_{j \in \mathcal{I}} \exp(\langle \mathbf{u}_t, \mathbf{e}_j \rangle)}$$
+<p>Training minimises the cross-entropy, the negative log-probability of the item that actually came next:</p>
+$$\mathcal{L} = -\langle \mathbf{u}_t, \mathbf{e}_{i^+} \rangle + \log \underbrace{\sum_{j \in \mathcal{I}} \exp(\langle \mathbf{u}_t, \mathbf{e}_j \rangle)}_{Z(u_t)}$$
+<p>This framing is attractive for three reasons. It is the same objective as language modelling, so decades of tricks carry over. The model is trained on exactly the operation it will be used for: score the catalog, take the top. And the output is a probability distribution, so items compete. Raising one item's score necessarily lowers every other item's probability.</p>
+
+<div class="callout interview">
+  <div class="callout-title">In the interview</div>
+  <p>Say it out loud: "I'll frame candidate generation as extreme multiclass classification over the catalog, trained on next-item prediction, with a sampled softmax because the full normaliser is too expensive." That one sentence shows you know the objective, the bottleneck and the fix.</p>
+</div>
+
+<h2>What the gradient does</h2>
+<p>Differentiate the loss with respect to the user vector:</p>
+$$\frac{\partial \mathcal{L}}{\partial \mathbf{u}_t} = -\mathbf{e}_{i^+} + \sum_{j \in \mathcal{I}} p(j \mid u_t)\, \mathbf{e}_j = -\mathbf{e}_{i^+} + \mathbb{E}_{j \sim p(\cdot \mid u_t)}\left[\mathbf{e}_j\right]$$
+<p>Read it as two forces. The positive item pulls the user vector toward itself. The model's own current belief pushes it away from where it currently thinks the user is, weighted by probability. Items the model wrongly rates highly, the <em>hard negatives</em>, get the strongest push. Items it already rates near zero contribute almost nothing.</p>
+<p>That second term is the whole difficulty. It is an expectation over the entire catalog, recomputed for every training example.</p>
+
+<h2>How expensive is "the entire catalog"?</h2>
+<div data-widget="softmaxCost"></div>
+<p>At a million items, 64 dimensions and a batch of 4,096, the full softmax costs about half a teraflop per step just for the score matrix, plus a 16&nbsp;GB logits tensor that has to sit in memory for the backward pass. That fits on a large GPU at a small batch, but it scales linearly with the catalog, and catalogs grow faster than GPUs.</p>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>With 157K tracks, full softmax is feasible but painful. One epoch took about <b>30 minutes</b> at batch size 256 on an Apple M-series GPU, against about <b>2.5 minutes</b> for in-batch sampled softmax at batch 2,048. And it was not even the most accurate: after one epoch, full softmax reached Recall@100 0.099, behind two sampled variants (0.105 and 0.108). The extra cost bought nothing.</p>
+</div>
+
+<h2>The approximations</h2>
+<p>Every practical method replaces the full sum in \(Z\) with something cheaper.</p>
+
+<h3>Sampled softmax</h3>
+<p>Sample a small set \(N\) of negatives from a proposal distribution \(Q\), and compute the softmax over \(\{i^+\} \cup N\) only:</p>
+$$\mathcal{L}_{\text{sampled}} = -s(u, i^+) + \log\left( e^{s(u, i^+)} + \sum_{j \in N} e^{s(u, j)} \right)$$
+<p>Two cheap choices for \(Q\) dominate practice:</p>
+<ul>
+  <li><strong>uniform</strong> over the catalog, which needs extra embedding lookups for the sampled items;</li>
+  <li><strong>in-batch</strong>: reuse the other examples' positives in the same batch as negatives. They are already in memory, so negatives cost nothing beyond a \(B \times B\) matrix multiply.</li>
+</ul>
+<p>The catch: the sampled gradient's negative term is now an expectation under a <em>mix</em> of the model and \(Q\), not under the model alone. If \(Q\) is not uniform, the model learns a biased solution. In-batch sampling has exactly that problem, and fixing it (logQ correction) is the subject of lesson 2.5.</p>
+
+<h3>Negative sampling and binary losses</h3>
+<p>Instead of one softmax, treat each (user, item) pair as an independent binary problem: positive vs sampled negatives, each with a sigmoid. This is word2vec's "negative sampling" and the BCE loss. It is simple and parallel, but items no longer compete with each other within one prediction. Lesson 2.3 shows how much that costs.</p>
+
+<h3>Other options, briefly</h3>
+<p><em>Hierarchical softmax</em> organises items in a tree so \(Z\) costs \(O(\log |\mathcal{I}|)\). It was popular in early word embeddings, rare in recommenders because the tree is hard to keep meaningful as the catalog changes. <em>Noise-contrastive estimation</em> (NCE) is a close relative of sampled softmax with a binary objective and its own consistency guarantees. <em>Semantic IDs</em> sidestep the problem by predicting an item's code token by token, with a small softmax per token (Module 6).</p>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Frame retrieval as a softmax over the catalog. Never compute it in full at scale. Use a sampled softmax, and remember that the choice of sampler is part of the model, because it changes what the model converges to.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions.</p>
+  <div class="quiz-q" data-answer="1">
+    <p>In the full-softmax gradient, which items push the user vector away most strongly?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">The most popular items in the catalog.</button>
+      <button class="quiz-opt">The items the model currently gives the highest probability, apart from the positive.</button>
+      <button class="quiz-opt">All items equally.</button>
+      <button class="quiz-opt">Items the user interacted with in the past.</button>
+    </div>
+    <div class="quiz-why">The negative term is \(\sum_j p(j \mid u)\, \mathbf{e}_j\), so each item's push is proportional to the model's own current probability. That is why softmax is said to mine hard negatives automatically.</div>
+  </div>
+  <div class="quiz-q" data-answer="2">
+    <p>Why are in-batch negatives practically free?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">They don't need gradients.</button>
+      <button class="quiz-opt">They are sampled uniformly.</button>
+      <button class="quiz-opt">Their embeddings were already computed as other examples' positives, so the only extra cost is a B × B score matrix.</button>
+      <button class="quiz-opt">They are cached from the previous step.</button>
+    </div>
+    <div class="quiz-why">No extra lookups, no extra tower passes. The flip side is that the sampling distribution is whatever distribution positives follow, which is popularity.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>A history of 50 likes produces how many next-item training examples?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">49, one per prefix that has a next item.</button>
+      <button class="quiz-opt">50</button>
+      <button class="quiz-opt">1, the last item.</button>
+      <button class="quiz-opt">1,225, all pairs.</button>
+    </div>
+    <div class="quiz-why">Each prefix \(i_1..i_t\) for \(t = 1..49\) predicts \(i_{t+1}\). Sequential models (Module 5) compute all 49 in one forward pass.</div>
+  </div>
+</section>
+
+<section class="check">
+  <h2>Exercise</h2>
+  <div class="exercise">
+    <h3><span class="x-num">2.1</span>Gradient with respect to an item</h3>
+    <p>Derive \(\partial \mathcal{L} / \partial \mathbf{e}_j\) for the full-softmax loss, for \(j = i^+\) and for \(j \ne i^+\). What happens to the embedding of an item no user has interacted with yet?</p>
+    <details><summary>Hint</summary><div>Each \(\mathbf{e}_j\) appears once in the normaliser, and the positive also appears in the first term.</div></details>
+    <details><summary>Solution</summary><div>
+      <p>\(\partial \mathcal{L} / \partial \mathbf{e}_j = (p(j \mid u) - \mathbb{1}[j = i^+])\, \mathbf{u}\). The positive is pulled toward the user with weight \(1 - p(i^+ \mid u)\). Every other item is pushed away with weight \(p(j \mid u)\).</p>
+      <p>A never-interacted item is never a positive, so with full softmax it is only ever pushed away from users, and pushed hardest when its score is high. Its embedding drifts toward a region no user points at. That is fine for junk, and a problem for new items, which is one reason cold-start items need content features in the item tower (lesson 2.2).</p>
+    </div></details>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Covington, Adams, Sargin. <a href="https://research.google/pubs/deep-neural-networks-for-youtube-recommendations/" target="_blank" rel="noopener">Deep Neural Networks for YouTube Recommendations</a>. RecSys 2016. Retrieval as extreme multiclass classification.</li>
+    <li>Bengio, Senécal. <a href="https://ieeexplore.ieee.org/document/4443871" target="_blank" rel="noopener">Adaptive Importance Sampling to Accelerate Training of a Neural Probabilistic Language Model</a>. IEEE TNN 2008. Sampled softmax and its correction.</li>
+    <li>Jean, Cho, Memisevic, Bengio. <a href="https://arxiv.org/abs/1412.2007" target="_blank" rel="noopener">On Using Very Large Target Vocabulary for Neural Machine Translation</a>. ACL 2015.</li>
+    <li>Mikolov et al. <a href="https://arxiv.org/abs/1310.4546" target="_blank" rel="noopener">Distributed Representations of Words and Phrases and their Compositionality</a>. NeurIPS 2013. Negative sampling.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>
