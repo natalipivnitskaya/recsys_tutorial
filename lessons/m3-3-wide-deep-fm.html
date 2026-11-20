@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wide &amp; Deep, FM and DeepFM</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m3-3">
+<article class="page">
+<h1>Wide &amp; Deep, FM and DeepFM</h1>
+<p class="lede">Ranking is about interactions: a feature that means little alone ("it's evening", "it's jazz") can mean a lot in combination ("this user plays jazz in the evening"). The first generation of deep rankers is a story of how to model those combinations.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>memorisation vs generalisation, and why Wide &amp; Deep combines them;</li>
+    <li>factorisation machines and the identity that makes pairwise interactions linear-time;</li>
+    <li>how DeepFM replaces hand-crafted crosses with an FM component.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>Memorisation and generalisation</h2>
+<p>A logistic regression over hand-crafted <em>cross features</em>, such as an indicator for "installed app A AND impression app B", memorises exactly which combinations work. It is precise and interpretable, but it can't say anything about pairs it never saw, and someone has to choose the crosses.</p>
+<p>A deep network over embeddings generalises: users and apps that never co-occurred still get a score through their embeddings. But with sparse data it over-generalises, recommending loosely related items with confidence, because the embeddings of rare ids are poorly trained.</p>
+
+<h2>Wide &amp; Deep</h2>
+<p>Cheng et al. (2016) trained both jointly for Google Play app recommendations:</p>
+$$\hat y = \sigma\big(\mathbf{w}_{\text{wide}}^\top [\mathbf{x}, \phi(\mathbf{x})] + \mathbf{w}_{\text{deep}}^\top \mathbf{a}^{(L)} + b\big)$$
+<p>The <strong>wide</strong> part is a linear model over raw and crossed sparse features \(\phi(\mathbf{x})\). The <strong>deep</strong> part is an MLP over concatenated embeddings, with final activations \(\mathbf{a}^{(L)}\). Both feed one sigmoid and are trained together, so the wide part only needs to correct the deep part's mistakes on specific combinations. The paper also ran the wide part with FTRL and L1, which keeps the huge cross-feature weight vector sparse.</p>
+<p>The lasting idea is architectural: <em>explicit</em> low-order interactions next to an <em>implicit</em> deep component. Every model in the next two lessons is a variation on it.</p>
+
+<h2>Factorisation machines</h2>
+<p>Hand-crafted crosses don't scale: there are \(O(n^2)\) possible pairs, and most have too little data to learn a weight. Rendle's factorisation machine (2010) gives every feature a vector \(\mathbf{v}_i \in \mathbb{R}^k\) and models every pairwise interaction as a dot product:</p>
+$$\hat y = w_0 + \sum_i w_i x_i + \sum_{i < j} \langle \mathbf{v}_i, \mathbf{v}_j \rangle\, x_i x_j$$
+<p>This is matrix factorisation generalised to any number of features. The pair (user, item) is the MF term. (user, hour) and (item, device) come for free. A pair never seen together still gets a sensible weight, because each vector is learned from all the other pairs its feature appears in.</p>
+<p>The pairwise sum looks quadratic, but it rewrites into linear time:</p>
+$$\sum_{i < j} \langle \mathbf{v}_i, \mathbf{v}_j \rangle x_i x_j = \frac{1}{2} \sum_{f=1}^{k} \left[ \left(\sum_i v_{i,f}\, x_i\right)^2 - \sum_i v_{i,f}^2\, x_i^2 \right]$$
+<p>That is the square of the sum minus the sum of squares: \(O(kn)\) instead of \(O(kn^2)\), and for sparse inputs only the non-zero features count.</p>
+
+<div class="code" data-src="FM interaction layer (PyTorch)">
+<pre><code class="language-python">class FMInteraction(nn.Module):
+    """Second-order FM term over field embeddings (batch, fields, k) -> (batch, 1)."""
+
+    def forward(self, emb):
+        square_of_sum = emb.sum(dim=1).pow(2)          # (batch, k)
+        sum_of_squares = emb.pow(2).sum(dim=1)         # (batch, k)
+        return 0.5 * (square_of_sum - sum_of_squares).sum(dim=1, keepdim=True)</code></pre>
+</div>
+
+<h2>DeepFM</h2>
+<p>Guo et al. (2017) replaced Wide &amp; Deep's hand-crafted wide part with an FM, with one important detail: <strong>the FM and the deep MLP share the same embeddings</strong>.</p>
+$$\hat y = \sigma\big(y_{\text{FM}} + y_{\text{MLP}}\big)$$
+<p>No feature engineering for crosses, no separate wide input, and the shared embeddings receive gradient from both the explicit second-order term and the implicit higher-order one. DeepFM became a standard baseline, and its successors (NFM, AFM, xDeepFM) mostly change how the explicit interaction part is computed.</p>
+
+<table>
+  <thead><tr><th>Model</th><th>Explicit interactions</th><th>Implicit</th><th>Needs feature engineering</th></tr></thead>
+  <tbody>
+    <tr><td>Logistic regression + crosses</td><td>hand-picked pairs</td><td>none</td><td>yes</td></tr>
+    <tr><td>FM</td><td>all pairs, factorised</td><td>none</td><td>no</td></tr>
+    <tr><td>Wide &amp; Deep</td><td>hand-picked pairs</td><td>MLP</td><td>for the wide part</td></tr>
+    <tr><td>DeepFM</td><td>all pairs (FM)</td><td>MLP, shared embeddings</td><td>no</td></tr>
+  </tbody>
+</table>
+
+<div class="callout interview">
+  <div class="callout-title">In the interview</div>
+  <p>Be ready to derive the FM linear-time identity on the whiteboard. It is the classic question for this topic. Then explain why DeepFM shares embeddings: one set of representations trained by both components, and no manual crosses.</p>
+</div>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>The durable idea is to model low-order interactions explicitly and high-order ones implicitly, over shared embeddings. FMs remain an excellent baseline and also work as a retrieval model, since with user and item fields separated the FM score decomposes into a dot product.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions.</p>
+  <div class="quiz-q" data-answer="2">
+    <p>Why can an FM assign a sensible weight to a feature pair that never co-occurred in training?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">It uses a default weight of zero.</button>
+      <button class="quiz-opt">It interpolates from similar pairs using kNN.</button>
+      <button class="quiz-opt">The pair's weight is \(\langle \mathbf{v}_i, \mathbf{v}_j \rangle\), and each vector is learned from all the other pairs its feature appears in.</button>
+      <button class="quiz-opt">It doesn't; unseen pairs get random weights.</button>
+    </div>
+    <div class="quiz-why">Factorising the interaction matrix is what turns \(O(n^2)\) independent weights into \(O(nk)\) shared parameters.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>What does the wide part of Wide &amp; Deep add that the deep part lacks?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Exact memorisation of specific feature combinations, which the deep part would blur through shared embeddings.</button>
+      <button class="quiz-opt">Higher-order interactions.</button>
+      <button class="quiz-opt">Content features.</button>
+      <button class="quiz-opt">Calibration.</button>
+    </div>
+    <div class="quiz-why">The deep part generalises, sometimes too much. The wide part pins down exceptions.</div>
+  </div>
+  <div class="quiz-q" data-answer="1">
+    <p>What does the FM identity reduce the cost of the pairwise term to?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">\(O(n^2 k)\)</button>
+      <button class="quiz-opt">\(O(nk)\), or \(O(\text{nnz} \cdot k)\) for sparse inputs</button>
+      <button class="quiz-opt">\(O(k^2)\)</button>
+      <button class="quiz-opt">\(O(n \log n)\)</button>
+    </div>
+    <div class="quiz-why">One pass to sum vectors and one to sum squares.</div>
+  </div>
+</section>
+
+<section class="check">
+  <h2>Exercise</h2>
+  <div class="exercise">
+    <h3><span class="x-num">3.3</span>FM as a retriever</h3>
+    <p>Fields are split into user-side \(U\) and item-side \(I\). Show that the FM score, up to terms that don't depend on the item, is a dot product between a user vector and an item vector, so it can be served with an ANN index.</p>
+    <details><summary>Hint</summary><div>Split the pairwise sum into user-user, item-item and user-item pairs. Which of them depend on the item?</div></details>
+    <details><summary>Solution</summary><div>
+      <p>The user-user pairs and the user linear terms are constant across items, so they don't affect ranking. The user-item pairs sum to \(\langle \sum_{i \in U} \mathbf{v}_i x_i,\ \sum_{j \in I} \mathbf{v}_j x_j \rangle = \langle \mathbf{u}, \mathbf{e} \rangle\). The item-only terms (item linear terms plus item-item pairs) form a scalar bias \(b_{\text{item}}\). Append it to the item vector and a 1 to the user vector: \(\text{score} = \langle [\mathbf{u}, 1], [\mathbf{e}, b_{\text{item}}] \rangle\), a pure dot product.</p>
+    </div></details>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Cheng et al. <a href="https://arxiv.org/abs/1606.07792" target="_blank" rel="noopener">Wide &amp; Deep Learning for Recommender Systems</a>. DLRS 2016.</li>
+    <li>Rendle. <a href="https://ieeexplore.ieee.org/document/5694074" target="_blank" rel="noopener">Factorization Machines</a>. ICDM 2010.</li>
+    <li>Guo et al. <a href="https://arxiv.org/abs/1703.04247" target="_blank" rel="noopener">DeepFM: A Factorization-Machine based Neural Network for CTR Prediction</a>. IJCAI 2017.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

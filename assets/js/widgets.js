@@ -723,4 +723,461 @@ window.Widgets = window.Widgets || {};
     }
     render();
   };
+
+  /* ======================================================================
+   * Map of all retrieval results on Yambda: recall vs coverage
+   * ==================================================================== */
+  W.yambdaMap = node => {
+    const body = frame(node, "On Yambda", "Every retrieval method: accuracy vs catalog coverage");
+    const Y = window.YAMBDA;
+    const families = [
+      ["Classic", "var(--s4)", Y.classic],
+      ["Two-tower", "var(--s1)", Y.twoTower],
+      ["Sequential", "var(--s3)", Y.sequential],
+    ];
+    const labelled = new Set((node.dataset.highlight || "").split(","));
+    const W_ = 640, H = 330, L = 52, R = 16, T = 14, B = 42;
+    const chart = svg("svg", { viewBox: `0 0 ${W_} ${H}`, class: "w-svg", role: "img", "aria-label": "Recall@100 against Coverage@100 for every method" });
+    const legend = document.createElement("div");
+    legend.className = "widget-note";
+    legend.innerHTML = families.map(([n, c]) => `<span style="color:${c}">●</span> ${n}`).join(" &nbsp; ");
+    const note = document.createElement("p");
+    note.className = "widget-note";
+    note.textContent = "Hover a point for its numbers. Up is more accurate; right covers more of the 157K-track catalog.";
+    body.append(chart, legend, note);
+
+    const x = c => L + (W_ - L - R) * c;
+    const y = r => T + (H - T - B) * (1 - r / 0.14);
+    for (const r of [0, 0.02, 0.04, 0.06, 0.08, 0.1, 0.12, 0.14]) {
+      svg("line", { x1: L, x2: W_ - R, y1: y(r), y2: y(r), class: r ? "grid" : "axis" }, chart);
+      const t = svg("text", { x: L - 8, y: y(r) + 4, "font-size": 11, "text-anchor": "end" }, chart);
+      t.textContent = r.toFixed(2);
+    }
+    for (const c of [0, 0.2, 0.4, 0.6, 0.8, 1]) {
+      const t = svg("text", { x: x(c), y: H - B + 18, "font-size": 11, "text-anchor": "middle" }, chart);
+      t.textContent = `${c * 100}%`;
+    }
+    const xl = svg("text", { x: (W_ + L) / 2, y: H - 6, "font-size": 12, "text-anchor": "middle" }, chart);
+    xl.textContent = "Coverage@100";
+    const yl = svg("text", { x: 14, y: (H - B) / 2, "font-size": 12, "text-anchor": "middle", transform: `rotate(-90 14 ${(H - B) / 2})` }, chart);
+    yl.textContent = "Recall@100";
+    for (const [family, color, rows] of families) {
+      for (const row of rows) {
+        const on = labelled.has(row.key);
+        const c = svg("circle", { cx: x(row.coverage), cy: y(row.recall), r: on ? 7 : 5.5, fill: color, stroke: "var(--bg-raised)", "stroke-width": 2 }, chart);
+        c.addEventListener("mousemove", e => showTip(e, `<b>${row.method}</b> (${family})<br>Recall@100 ${row.recall.toFixed(3)}<br>Coverage@100 ${row.coverage.toFixed(3)}`));
+        c.addEventListener("mouseleave", hideTip);
+        if (on) {
+          const right = row.coverage < 0.7;
+          const t = svg("text", { x: x(row.coverage) + (right ? 11 : -11), y: y(row.recall) + 4, "font-size": 12, "font-weight": 600, "text-anchor": right ? "start" : "end" }, chart);
+          t.textContent = row.method;
+        }
+      }
+    }
+  };
+
+  /* ======================================================================
+   * M1.2 Item-item cosine over a tiny user-item matrix
+   * ==================================================================== */
+  W.cooccurrence = node => {
+    const body = frame(node, "Click", "Item-to-item similarity from co-occurrence");
+    const items = ["A", "B", "C", "D", "E", "F"];
+    const counts = [
+      [30, 1, 0, 0, 0, 0],
+      [1, 1, 1, 0, 0, 0],
+      [0, 1, 1, 1, 0, 0],
+      [1, 0, 1, 0, 0, 0],
+      [0, 0, 0, 1, 1, 1],
+      [0, 0, 0, 0, 1, 1],
+      [1, 1, 1, 1, 1, 1],
+    ];
+    const CYCLE = [0, 1, 3, 30];
+    let mode = "raw", focus = 0;
+    const controls = document.createElement("div");
+    controls.className = "w-controls";
+    controls.append(seg([["raw", "Raw counts"], ["sqrt", "√ counts"], ["tfidf", "TF-IDF"]], mode, k => { mode = k; render(); }));
+    const grid = document.createElement("div");
+    Object.assign(grid.style, { display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: "18px", alignItems: "start" });
+    const left = document.createElement("div");
+    const right = document.createElement("div");
+    grid.append(left, right);
+    const note = document.createElement("p");
+    note.className = "widget-note";
+    body.append(controls, grid, note);
+
+    const weight = (v, df, nUsers) => mode === "raw" ? v : mode === "sqrt" ? Math.sqrt(v) : Math.sqrt(v) * Math.log(nUsers / (1 + df));
+
+    function sims() {
+      const nU = counts.length;
+      const df = items.map((_, j) => counts.filter(r => r[j] > 0).length);
+      const M = counts.map(r => r.map((v, j) => weight(v, df[j], nU)));
+      const col = j => M.map(r => r[j]);
+      const norm = j => Math.hypot(...col(j)) || 1;
+      return items.map((_, a) => items.map((_, b) => col(a).reduce((s, v, u) => s + v * M[u][b], 0) / (norm(a) * norm(b))));
+    }
+
+    function cell(text, style = {}) {
+      const d = document.createElement("div");
+      d.textContent = text;
+      Object.assign(d.style, { textAlign: "center", fontFamily: "var(--mono)", fontSize: "12.5px", padding: "5px 0", borderRadius: "5px", ...style });
+      return d;
+    }
+
+    function render() {
+      left.innerHTML = '<div style="font-size:12.5px;color:var(--ink-2);margin-bottom:6px">Likes per user (click to change)</div>';
+      const tbl = document.createElement("div");
+      Object.assign(tbl.style, { display: "grid", gridTemplateColumns: `34px repeat(${items.length}, minmax(0,1fr))`, gap: "3px" });
+      tbl.append(cell(""), ...items.map((it, j) => cell(it, { fontWeight: j === focus ? 700 : 500, color: j === focus ? "var(--s2)" : "var(--ink-2)" })));
+      counts.forEach((row, u) => {
+        tbl.append(cell(`u${u + 1}`, { color: "var(--ink-3)" }));
+        row.forEach((v, j) => {
+          const b = cell(v || "·", { cursor: "pointer", background: v ? `color-mix(in srgb, var(--s1) ${Math.min(100, 25 + v * 2.5)}%, transparent)` : "var(--bg-sunken)", color: v > 10 ? "var(--bg-raised)" : "var(--ink)" });
+          b.setAttribute("role", "button");
+          b.setAttribute("tabindex", "0");
+          b.setAttribute("aria-label", `user ${u + 1}, item ${items[j]}: ${v}`);
+          const bump = () => { counts[u][j] = CYCLE[(CYCLE.indexOf(v) + 1) % CYCLE.length]; render(); };
+          b.addEventListener("click", bump);
+          b.addEventListener("keydown", e => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), bump()));
+          tbl.append(b);
+        });
+      });
+      left.append(tbl);
+
+      const S = sims();
+      right.innerHTML = `<div style="font-size:12.5px;color:var(--ink-2);margin-bottom:6px">Cosine similarity to item <b style="color:var(--s2)">${items[focus]}</b> (click a column letter on the left, or a bar)</div>`;
+      items.forEach((it, j) => {
+        if (j === focus) return;
+        const row = document.createElement("div");
+        Object.assign(row.style, { display: "grid", gridTemplateColumns: "22px 1fr 46px", gap: "8px", alignItems: "center", margin: "5px 0", cursor: "pointer" });
+        row.innerHTML = `<b style="font-size:13px">${it}</b><div style="height:14px;background:var(--bg-sunken);border-radius:4px;overflow:hidden"><div style="height:100%;width:${Math.max(0, S[focus][j]) * 100}%;background:var(--s1);border-radius:4px"></div></div><span style="font-family:var(--mono);font-size:12.5px;text-align:right">${S[focus][j].toFixed(3)}</span>`;
+        row.addEventListener("click", () => { focus = j; render(); });
+        right.append(row);
+      });
+      [...tbl.children].slice(1, items.length + 1).forEach((h, j) => { h.style.cursor = "pointer"; h.addEventListener("click", () => { focus = j; render(); }); });
+
+      note.innerHTML = {
+        raw: "User 1 played A thirty times. With raw counts that single user dominates A's vector, so A looks similar only to what user 1 also played (B) and not to C, which three other A-fans liked.",
+        sqrt: "The square root damps repeats: 30 plays count as 5.5, not 30. A–C similarity rises five-fold (0.05 → 0.26), because C's score now reflects the three users who liked both rather than being drowned out by one user's habit.",
+        tfidf: "TF-IDF multiplies √count by a per-item idf. Compare with √ counts: the similarities are identical. Cosine divides each item's column by its norm, so any per-item factor cancels. In item-based CF, TF-IDF helps only through the square root.",
+      }[mode];
+    }
+    render();
+  };
+
+  /* ======================================================================
+   * M1.3 Implicit ALS on a tiny matrix
+   * ==================================================================== */
+  W.als = node => {
+    const body = frame(node, "Train", "Implicit ALS, one alternating step at a time");
+    const R = [
+      [1, 1, 1, 0, 0, 0, 0, 1],
+      [1, 1, 0, 0, 0, 0, 0, 1],
+      [0, 1, 1, 0, 0, 0, 0, 1],
+      [1, 0, 1, 0, 0, 0, 0, 0],
+      [0, 0, 0, 1, 1, 1, 0, 1],
+      [0, 0, 0, 1, 0, 1, 1, 1],
+      [0, 0, 0, 0, 1, 1, 1, 0],
+    ];
+    const nU = R.length, nI = R[0].length, K = 2, LAMBDA = 0.1;
+    const controls = document.createElement("div");
+    controls.className = "w-controls";
+    const alpha = slider("Confidence α (weight of observed likes)", { min: 0, max: 40, step: 1, value: 10 });
+    const stepBtn = document.createElement("button");
+    stepBtn.className = "btn primary";
+    stepBtn.textContent = "Step";
+    const resetBtn = document.createElement("button");
+    resetBtn.className = "btn";
+    resetBtn.textContent = "Reset";
+    controls.append(alpha.wrap, stepBtn, resetBtn);
+    const W_ = 640, cw = 52, ch = 32, L = 50, T = 26;
+    const H = T + nU * ch + 10;
+    const chart = svg("svg", { viewBox: `0 0 ${W_} ${H}`, class: "w-svg", role: "img", "aria-label": "Predicted preference for each user and item" });
+    const r = readout([["it", "half-steps"], ["loss", "weighted loss"], ["recs", "top unseen item, users 1–4"]]);
+    const note = document.createElement("p");
+    note.className = "widget-note";
+    note.innerHTML = "Cells show the model's predicted preference \\(x_u^\\top y_i\\). Outlined cells are observed likes. Item H is liked by both taste groups, like a popular track. Each step alternates: solve all users with items fixed, then all items with users fixed.";
+    body.append(controls, chart, r.box, note);
+
+    let X, Y, half, rnd;
+    function solve2(A, b) {
+      const det = A[0][0] * A[1][1] - A[0][1] * A[1][0];
+      return [(b[0] * A[1][1] - b[1] * A[0][1]) / det, (A[0][0] * b[1] - A[1][0] * b[0]) / det];
+    }
+    // One ALS half-step: rows of `F` solved against fixed factors `G`, with c = 1 + α r.
+    function update(F, G, getR) {
+      return F.map((_, a) => {
+        const A = [[LAMBDA, 0], [0, LAMBDA]], b = [0, 0];
+        G.forEach((g, z) => {
+          const rv = getR(a, z), c = 1 + alpha.value * rv;
+          for (let i = 0; i < K; i++) {
+            b[i] += c * (rv > 0 ? 1 : 0) * g[i];
+            for (let j = 0; j < K; j++) A[i][j] += c * g[i] * g[j];
+          }
+        });
+        return solve2(A, b);
+      });
+    }
+    const pred = (u, i) => X[u][0] * Y[i][0] + X[u][1] * Y[i][1];
+    function loss() {
+      let s = 0;
+      for (let u = 0; u < nU; u++) for (let i = 0; i < nI; i++) s += (1 + alpha.value * R[u][i]) * ((R[u][i] > 0 ? 1 : 0) - pred(u, i)) ** 2;
+      return s + LAMBDA * [...X, ...Y].reduce((a, v) => a + v[0] ** 2 + v[1] ** 2, 0);
+    }
+    function render() {
+      chart.innerHTML = "";
+      const names = "ABCDEFGH";
+      for (let i = 0; i < nI; i++) {
+        const t = svg("text", { x: L + i * cw + cw / 2, y: 16, "font-size": 12, "text-anchor": "middle", "font-weight": 600 }, chart);
+        t.textContent = names[i];
+      }
+      for (let u = 0; u < nU; u++) {
+        const t = svg("text", { x: 8, y: T + u * ch + ch / 2 + 4, "font-size": 12 }, chart);
+        t.textContent = `user ${u + 1}`;
+        for (let i = 0; i < nI; i++) {
+          const v = pred(u, i);
+          const rect = svg("rect", {
+            x: L + i * cw + 2, y: T + u * ch + 2, width: cw - 4, height: ch - 4, rx: 4,
+            fill: "var(--s1)", "fill-opacity": Math.max(0.04, Math.min(1, v)),
+            stroke: R[u][i] ? "var(--ink)" : "none", "stroke-width": 1.5,
+          }, chart);
+          rect.addEventListener("mousemove", e => showTip(e, `user ${u + 1}, item ${names[i]}<br>${R[u][i] ? "liked" : "not observed"} · predicted ${v.toFixed(2)}`));
+          rect.addEventListener("mouseleave", hideTip);
+          const tv = svg("text", { x: L + i * cw + cw / 2, y: T + u * ch + ch / 2 + 4, "font-size": 11, "text-anchor": "middle", "font-family": "var(--mono)", style: `fill:${v > 0.55 ? "var(--bg-raised)" : "var(--ink-2)"};pointer-events:none` }, chart);
+          tv.textContent = v.toFixed(2);
+        }
+      }
+      r.set("it", half);
+      r.set("loss", loss().toFixed(2));
+      const recs = [0, 1, 2, 3].map(u => {
+        let best = -1;
+        for (let i = 0; i < nI; i++) if (!R[u][i] && (best < 0 || pred(u, i) > pred(u, best))) best = i;
+        return names[best];
+      });
+      r.set("recs", half ? recs.join(" ") : "–");
+      if (window.renderMathInElement) window.renderMathInElement(note, { delimiters: [{ left: "\\(", right: "\\)", display: false }], throwOnError: false });
+    }
+    function reset() {
+      rnd = mulberry32(5);
+      X = Array.from({ length: nU }, () => [rnd() * 0.2, rnd() * 0.2]);
+      Y = Array.from({ length: nI }, () => [rnd() * 0.2, rnd() * 0.2]);
+      half = 0;
+      render();
+    }
+    stepBtn.addEventListener("click", () => {
+      if (half % 2 === 0) X = update(X, Y, (u, i) => R[u][i]);
+      else Y = update(Y, X, (i, u) => R[u][i]);
+      half += 1;
+      render();
+    });
+    resetBtn.addEventListener("click", reset);
+    alpha.input.addEventListener("input", render);
+    reset();
+  };
+
+  /* ======================================================================
+   * M3.1 Recalibration after negative downsampling
+   * ==================================================================== */
+  W.calibration = node => {
+    const body = frame(node, "Calculate", "Negative downsampling and recalibration");
+    const controls = document.createElement("div");
+    controls.className = "w-controls";
+    const base = slider("True positive rate (e.g. CTR)", { min: -3, max: -0.3, step: 0.05, value: -2, fmt: v => `${+(100 * 10 ** v).toPrecision(2)}%` });
+    const w = slider("Share of negatives kept, w", { min: -2, max: 0, step: 0.05, value: -1, fmt: v => `${+(100 * 10 ** v).toPrecision(2)}%` });
+    controls.append(base.wrap, w.wrap);
+    const W_ = 640, H = 260, L = 50, R = 16, T = 12, B = 40;
+    const chart = svg("svg", { viewBox: `0 0 ${W_} ${H}`, class: "w-svg", role: "img", "aria-label": "Predicted probability after downsampling vs true probability" });
+    const legend = document.createElement("div");
+    legend.className = "widget-note";
+    legend.innerHTML = `<span style="color:var(--s2)">━</span> what the downsampled model predicts &nbsp; <span style="color:var(--ink-3)">┄</span> perfect calibration`;
+    const r = readout([["train", "positive rate in training = raw prediction"], ["fixed", "after recalibration"], ["rows", "training rows kept"]]);
+    body.append(controls, chart, legend, r.box);
+
+    function render() {
+      const b = 10 ** base.value, keep = 10 ** w.value;
+      const inflate = p => p / (p + (1 - p) * keep);      // true p -> what the model trained on downsampled data outputs
+      const x = p => L + (W_ - L - R) * p;
+      const y = p => T + (H - T - B) * (1 - p);
+      chart.innerHTML = "";
+      for (const v of [0, 0.25, 0.5, 0.75, 1]) {
+        svg("line", { x1: L, x2: W_ - R, y1: y(v), y2: y(v), class: v ? "grid" : "axis" }, chart);
+        const ty = svg("text", { x: L - 8, y: y(v) + 4, "font-size": 11, "text-anchor": "end" }, chart);
+        ty.textContent = v;
+        const tx = svg("text", { x: x(v), y: H - B + 18, "font-size": 11, "text-anchor": "middle" }, chart);
+        tx.textContent = v;
+      }
+      const xl = svg("text", { x: (W_ + L) / 2, y: H - 6, "font-size": 12, "text-anchor": "middle" }, chart);
+      xl.textContent = "true probability p";
+      svg("line", { x1: x(0), y1: y(0), x2: x(1), y2: y(1), stroke: "var(--ink-3)", "stroke-dasharray": "4 4", "stroke-width": 1.5 }, chart);
+      const pts = Array.from({ length: 101 }, (_, k) => `${x(k / 100)},${y(inflate(k / 100))}`).join(" ");
+      svg("polyline", { points: pts, fill: "none", stroke: "var(--s2)", "stroke-width": 2 }, chart);
+      svg("circle", { cx: x(b), cy: y(inflate(b)), r: 5, fill: "var(--s2)", stroke: "var(--bg-raised)", "stroke-width": 2 }, chart);
+      const q = inflate(b);
+      r.set("train", `${+(100 * q).toPrecision(3)}%`);
+      r.set("fixed", `${+(100 * (q / (q + (1 - q) / keep))).toPrecision(3)}%`);
+      r.set("rows", `${+(100 * (b + (1 - b) * keep)).toPrecision(3)}%`);
+    }
+    base.input.addEventListener("input", render);
+    w.input.addEventListener("input", render);
+    render();
+  };
+
+  /* ======================================================================
+   * M3.2 Piecewise-linear encoding of a counter
+   * ==================================================================== */
+  W.ple = node => {
+    const body = frame(node, "Slide", "Encoding a skewed counter for a neural network");
+    const edges = [0, 1, 2, 3, 5, 8, 13, 25, 60, 200, 1000];
+    const controls = document.createElement("div");
+    controls.className = "w-controls";
+    const xs = slider("User's plays of this artist (log slider)", { min: 0, max: 3, step: 0.01, value: 1, fmt: v => Math.round(10 ** v - 1) });
+    controls.append(xs.wrap);
+    const W_ = 640, H = 200, L = 8, T = 30, B = 40;
+    const chart = svg("svg", { viewBox: `0 0 ${W_} ${H}`, class: "w-svg", role: "img", "aria-label": "Piecewise-linear code per quantile bin" });
+    const r = readout([["raw", "raw value"], ["log", "log(1 + x)"], ["onehot", "one-hot bucket"], ["code", "piecewise-linear code"]]);
+    const note = document.createElement("p");
+    note.className = "widget-note";
+    note.textContent = "Bins come from quantiles of the training data, so each holds about the same number of rows and narrow bins sit where data is dense. Each bin's code is 1 if x is above it, 0 if below, and the fraction of the way through if x falls inside. Nearby values get nearby codes, unlike one-hot buckets.";
+    body.append(controls, chart, r.box, note);
+
+    function render() {
+      const v = 10 ** xs.value - 1;
+      const n = edges.length - 1;
+      const codes = edges.slice(0, -1).map((lo, t) => Math.max(0, Math.min(1, (v - lo) / (edges[t + 1] - lo))));
+      chart.innerHTML = "";
+      const bw = (W_ - 2 * L) / n;
+      codes.forEach((c, t) => {
+        const x0 = L + t * bw;
+        svg("rect", { x: x0 + 3, y: T, width: bw - 6, height: H - T - B, rx: 5, fill: "var(--bg-sunken)", stroke: "var(--line)" }, chart);
+        const hgt = (H - T - B) * c;
+        svg("rect", { x: x0 + 3, y: T + (H - T - B) - hgt, width: bw - 6, height: hgt, rx: 5, fill: "var(--s1)" }, chart);
+        const lab = svg("text", { x: x0 + bw / 2, y: H - B + 16, "font-size": 11, "text-anchor": "middle" }, chart);
+        lab.textContent = `${edges[t]}–${edges[t + 1]}`;
+        const val = svg("text", { x: x0 + bw / 2, y: T - 8, "font-size": 11.5, "text-anchor": "middle", "font-family": "var(--mono)" }, chart);
+        val.textContent = c === 0 || c === 1 ? c : c.toFixed(2);
+      });
+      const xl = svg("text", { x: W_ / 2, y: H - 6, "font-size": 12, "text-anchor": "middle" }, chart);
+      xl.textContent = "quantile bins";
+      const bucket = codes.findIndex(c => c < 1);
+      r.set("raw", Math.round(v));
+      r.set("log", Math.log1p(v).toFixed(2));
+      r.set("onehot", `bin ${bucket < 0 ? n : bucket + 1} of ${n}`);
+      r.set("code", `[${codes.map(c => (c === 0 || c === 1 ? c : c.toFixed(1))).join(", ")}]`);
+    }
+    xs.input.addEventListener("input", render);
+    render();
+  };
+
+  /* ======================================================================
+   * M3.2 Hashed embedding tables: memory vs collisions
+   * ==================================================================== */
+  W.hashing = node => {
+    const body = frame(node, "Calculate", "Hashing ids into a fixed table");
+    const controls = document.createElement("div");
+    controls.className = "w-controls";
+    const N = slider("Distinct ids", { min: 4, max: 9, step: 0.1, value: 7, fmt: v => fmtInt(10 ** v) });
+    const M = slider("Table rows", { min: 12, max: 26, step: 1, value: 20, fmt: v => `2^${v} = ${fmtInt(2 ** v)}` });
+    const k = slider("Hash functions per id", { min: 1, max: 4, step: 1, value: 2 });
+    const d = slider("Dim per lookup", { min: 4, max: 7, step: 1, value: 4, fmt: v => 2 ** v });
+    controls.append(N.wrap, M.wrap, k.wrap, d.wrap);
+    const r = readout([["full", "full table memory"], ["hashed", "hashed table memory"], ["one", "ids sharing a row (1 hash)"], ["all", "ids with an identical signature"]]);
+    const note = document.createElement("p");
+    note.className = "widget-note";
+    note.textContent = "Memory assumes float32. 'Sharing a row' is the chance that at least one other id lands in the same row for a single hash. With several hashes, an id is only indistinguishable from another if all its rows match, which is the last readout (expected number of such ids). Real id distributions are skewed, so collisions among rare ids matter far less than this uniform estimate suggests.";
+    body.append(controls, r.box, note);
+
+    function render() {
+      const n = 10 ** N.value, m = 2 ** M.value, kk = k.value, dim = 2 ** d.value;
+      r.set("full", fmtBytes(n * dim * kk * 4));
+      r.set("hashed", fmtBytes(m * dim * 4));
+      const pOne = 1 - Math.exp(-(n - 1) / m);
+      r.set("one", `${(100 * pOne).toPrecision(3)}%`);
+      const pairs = (n * (n - 1)) / 2 / m ** kk;
+      r.set("all", pairs < 1 ? pairs.toPrecision(2) : fmtInt(pairs));
+    }
+    for (const s of [N, M, k, d]) s.input.addEventListener("input", render);
+    render();
+  };
+
+  /* ======================================================================
+   * M3.4 DCN cross layers: degree and parameter count
+   * ==================================================================== */
+  W.dcn = node => {
+    const body = frame(node, "Calculate", "What a cross network costs and buys");
+    const controls = document.createElement("div");
+    controls.className = "w-controls";
+    const D = slider("Input width d", { min: 64, max: 2048, step: 8, value: 280 });
+    const Ls = slider("Cross layers", { min: 1, max: 6, step: 1, value: 3 });
+    const Rk = slider("Rank r (low-rank variant)", { min: 8, max: 256, step: 8, value: 64 });
+    const E = slider("Experts", { min: 1, max: 8, step: 1, value: 4 });
+    controls.append(D.wrap, Ls.wrap, Rk.wrap, E.wrap);
+    const W_ = 640, H = 150;
+    const chart = svg("svg", { viewBox: `0 0 ${W_} ${H}`, class: "w-svg", role: "img", "aria-label": "Parameters per cross network variant" });
+    const r = readout([["deg", "max interaction order"], ["mlp", "MLP 512-256 (for scale)"]]);
+    body.append(controls, chart, r.box);
+
+    function render() {
+      const d = D.value, L = Ls.value, rank = Rk.value, e = E.value;
+      const rows = [
+        { name: "DCN (v1): vector w", p: L * 2 * d, color: "var(--s4)" },
+        { name: "DCN-v2: full matrix", p: L * (d * d + d), color: "var(--s2)" },
+        { name: "DCN-v2: low-rank", p: L * (2 * d * rank + d), color: "var(--s1)" },
+        { name: `Mixture of ${e} low-rank`, p: L * (e * (2 * d * rank + d) + d * e + e), color: "var(--s3)" },
+      ];
+      const max = Math.max(...rows.map(x => x.p));
+      chart.innerHTML = "";
+      rows.forEach((row, i) => {
+        const y = 6 + i * 36;
+        const t = svg("text", { x: 0, y: y + 18, "font-size": 13 }, chart);
+        t.textContent = row.name;
+        const w = Math.max(3, ((W_ - 280) * row.p) / max);
+        svg("rect", { x: 190, y: y + 5, width: w, height: 20, rx: 4, fill: row.color }, chart);
+        const v = svg("text", { x: 196 + w, y: y + 19, "font-size": 12, "font-family": "var(--mono)" }, chart);
+        v.textContent = `${fmtInt(row.p)} params`;
+      });
+      r.set("deg", `${L + 1}`);
+      r.set("mlp", `${fmtInt(d * 512 + 512 + 512 * 256 + 256)} params`);
+    }
+    for (const s of [D, Ls, Rk, E]) s.input.addEventListener("input", render);
+    render();
+  };
+
+  /* ======================================================================
+   * Ranking results on Yambda: two small multiples around the 0.5 line
+   * ==================================================================== */
+  W.yambdaRanking = node => {
+    const body = frame(node, "On Yambda", "Rankers on neighbouring listens");
+    const rows = window.YAMBDA.ranking;
+    const highlight = new Set((node.dataset.highlight || "").split(","));
+    const W_ = 640, rowH = 26, labelW = 200, T = 26;
+    const H = T + rows.length * rowH + 10;
+    const chart = svg("svg", { viewBox: `0 0 ${W_} ${H}`, class: "w-svg", role: "img", "aria-label": "Pairwise accuracy on likes and on full plays, per model" });
+    const note = document.createElement("p");
+    note.className = "widget-note";
+    note.innerHTML = `Pairwise accuracy on neighbouring listens of the same user; 0.5 is random (dashed). Yambda-50M, last 30 days as test. Source: <a href="${window.Course.YAMBDA_REPO}" target="_blank" rel="noopener">yambda-recsys</a>.`;
+    body.append(chart, note);
+
+    const panels = [["full", "Full play", labelW + 10], ["like", "Like", labelW + 10 + (W_ - labelW - 10) / 2]];
+    const pw = (W_ - labelW - 10) / 2 - 16;
+    const lo = 0.46, hi = 0.62;
+    rows.forEach((row, i) => {
+      const t = svg("text", { x: 0, y: T + i * rowH + 17, "font-size": 12.5, "font-weight": highlight.has(row.key) ? 650 : 400 }, chart);
+      t.textContent = row.method;
+    });
+    for (const [key, title, x0] of panels) {
+      const x = v => x0 + (pw * (v - lo)) / (hi - lo);
+      const tt = svg("text", { x: x0, y: 14, "font-size": 12.5, "font-weight": 600 }, chart);
+      tt.textContent = title;
+      svg("line", { x1: x(0.5), x2: x(0.5), y1: T - 4, y2: H - 4, stroke: "var(--ink-3)", "stroke-dasharray": "3 3" }, chart);
+      rows.forEach((row, i) => {
+        const v = row[key];
+        const y = T + i * rowH + 6;
+        const a = Math.min(x(v), x(0.5)), w = Math.abs(x(v) - x(0.5));
+        const rect = svg("rect", { x: a, y, width: Math.max(w, 1.5), height: rowH - 10, rx: 3, fill: v >= 0.5 ? "var(--s1)" : "var(--s2)", "fill-opacity": highlight.size > 1 && !highlight.has(row.key) ? 0.5 : 1 }, chart);
+        rect.addEventListener("mousemove", e => showTip(e, `<b>${row.method}</b><br>like ${row.like.toFixed(4)} · full play ${row.full.toFixed(4)}`));
+        rect.addEventListener("mouseleave", hideTip);
+        const vt = svg("text", { x: v >= 0.5 ? x(v) + 4 : x(v) - 4, y: y + 12, "font-size": 11, "font-family": "var(--mono)", "text-anchor": v >= 0.5 ? "start" : "end" }, chart);
+        vt.textContent = v.toFixed(3);
+      });
+    }
+  };
 })();

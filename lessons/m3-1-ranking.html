@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The ranking problem</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m3-1">
+<article class="page">
+<h1>The ranking problem</h1>
+<p class="lede">Retrieval brings a few hundred candidates. The ranker's job is to order them using everything known about this user, this item, and this moment. It is a different problem from retrieval, with different models, data and failure modes.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>how ranking is framed: pointwise engagement prediction on impressions;</li>
+    <li>what a ranker can see that a retriever can't;</li>
+    <li>why calibration matters, and how to undo negative downsampling;</li>
+    <li>how to build a ranking dataset that has a signal to learn.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>The setup</h2>
+<p>Each training row is an <strong>impression</strong>: an item shown to a user in some context. The label is what the user did with it: click, play to the end, like, purchase. The model predicts the probability of each engagement:</p>
+$$\hat y = \sigma\big(f(\text{user features},\ \text{item features},\ \text{user} \times \text{item features},\ \text{context})\big)$$
+<p>It is trained with binary cross-entropy, and at serving time the candidates are sorted by \(\hat y\), or by a combination of several predicted engagements (Module 4).</p>
+<p>Three differences from retrieval shape everything else:</p>
+<ul>
+  <li><strong>Negatives are real.</strong> The rows are things the user was actually shown, so a non-click is an observed weak negative, not a sampled guess.</li>
+  <li><strong>Cross features are allowed.</strong> The model scores one (user, item) pair at a time, so it can use features of the pair: how often this user played this artist, the time since they last saw this item, whether this item is in their language.</li>
+  <li><strong>Scores are used as probabilities.</strong> They are combined across heads, compared with ads bids, and thresholded. That makes calibration matter, not only order.</li>
+</ul>
+
+<div class="callout catch">
+  <div class="callout-title">The catch</div>
+  <p>The ranker learns only from impressions, which are what the <em>previous</em> system chose to show. Items it never showed have no labels, and items shown in top positions get more clicks regardless of quality. Position bias and selection bias are covered in Module 8, but keep them in mind whenever a ranker looks "too good" offline.</p>
+</div>
+
+<h2>Calibration and negative downsampling</h2>
+<p>Positives are rare: a click-through rate of 1–3% is typical, and much lower for purchases. Training on all impressions wastes most of the compute on easy negatives, so production systems keep all positives and only a fraction \(w\) of negatives. The model then sees a much higher positive rate than reality and its predictions are inflated. If the scores are only used for sorting this doesn't matter, because the inflation is monotonic. If they are used as probabilities, it must be undone:</p>
+$$p = \frac{q}{q + (1 - q)/w}$$
+<p>where \(q\) is the model's prediction. This is the correction from Facebook's ads paper (He et al., 2014).</p>
+
+<div data-widget="calibration"></div>
+
+<p>With a 1% true rate and 10% of negatives kept, the model is trained on about 11% of the rows. It sees positives about 9% of the time and, uncorrected, predicts about 9% for an average item. The formula maps that back to exactly 1%. Calibration also drifts for other reasons (data shift, label delay), so production systems monitor the ratio of predicted to observed rates and often add a final calibration layer, such as isotonic regression or Platt scaling, fitted on recent data.</p>
+
+<h2>Choosing what the model learns from</h2>
+<p>Most impressions carry little signal: a long run of tracks all played to the end, or a page of items all ignored. How you build the training set matters.</p>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>The ranking experiments use 22.5M listens from Yambda-50M on recommendation surfaces, with two labels: <b>full play</b> (≥95% played) and <b>like</b>. A listen is kept only if its labels differ from those of the previous or next listen of the same user. Runs of identical feedback can't be ordered against each other, so they carry no ranking signal. This keeps 5.95M train and 928K test listens. Because the metric only compares neighbouring listens with different labels, the filter provably leaves test accuracy unchanged (a unit test checks it).</p>
+</div>
+
+<div class="code" data-src="src/recsys/ranking/data.py" data-href="$REPO/blob/main/src/recsys/ranking/data.py">
+<pre><code class="language-python">def preference_events(df):
+    """Keep listens whose is_like or is_full_play differs from the previous or next listen of the user."""
+    differs = pl.lit(False)
+    for label in ("is_like", "is_full_play"):
+        for shift in (1, -1):
+            neighbour = pl.col(label).shift(shift).over("uid")
+            differs = differs | (neighbour.is_not_null() &amp; (pl.col(label) != neighbour))
+    return df.sort(["uid", "timestamp", "row_id"]).filter(differs)</code></pre>
+</div>
+
+<h2>What the baselines say</h2>
+<div data-widget="yambdaRanking" data-highlight="random,popularity,mt"></div>
+<p>Popularity orders full plays better than random (0.525), because people do finish popular tracks more often. But it is <em>below</em> random on likes. The trained rankers in the following lessons reach about 0.60 on full plays, and only a model with its own like head gets above random on likes. Pairwise accuracy within a user's session is a hard metric: everything user-level cancels out, and only the item-in-context signal remains.</p>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Frame ranking as pointwise prediction of each engagement on impressions. Downsample negatives for speed and correct the predictions back. Evaluate within user and session (GAUC or pairwise accuracy), since global AUC mostly measures who is active.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions.</p>
+  <div class="quiz-q" data-answer="2">
+    <p>You keep 5% of negatives. The model predicts 0.30 for an item. What is the calibrated probability?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">0.30</button>
+      <button class="quiz-opt">0.015</button>
+      <button class="quiz-opt">About 0.021: 0.30 / (0.30 + 0.70 / 0.05).</button>
+      <button class="quiz-opt">0.60</button>
+    </div>
+    <div class="quiz-why">0.30 / (0.30 + 14) ≈ 0.021. Simply multiplying by \(w\) (giving 0.015) is a common mistake that is only approximately right for small \(q\).</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>Which feature is available to a ranker but not to a two-tower retriever?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">The number of times this user skipped this artist today.</button>
+      <button class="quiz-opt">The user's country.</button>
+      <button class="quiz-opt">The item's genre.</button>
+      <button class="quiz-opt">The user's last 50 items.</button>
+    </div>
+    <div class="quiz-why">It depends on the (user, item) pair, so it can only be computed when scoring that pair.</div>
+  </div>
+  <div class="quiz-q" data-answer="3">
+    <p>Why can popularity score above random on full plays but below random on likes?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Popularity is miscalibrated.</button>
+      <button class="quiz-opt">Likes are noisier labels.</button>
+      <button class="quiz-opt">The test set is too small.</button>
+      <button class="quiz-opt">The two labels measure different things. People finish popular tracks more often, but within a session the track they like is not especially likely to be the more popular one.</button>
+    </div>
+    <div class="quiz-why">One more piece of evidence that each engagement type needs its own label and head (Module 4).</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>He et al. <a href="https://research.facebook.com/publications/practical-lessons-from-predicting-clicks-on-ads-at-facebook/" target="_blank" rel="noopener">Practical Lessons from Predicting Clicks on Ads at Facebook</a>. ADKDD 2014. Negative downsampling, recalibration, data freshness.</li>
+    <li>McMahan et al. <a href="https://research.google/pubs/ad-click-prediction-a-view-from-the-trenches/" target="_blank" rel="noopener">Ad Click Prediction: a View from the Trenches</a>. KDD 2013. Calibration and production CTR at Google.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="../assets/data/yambda.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

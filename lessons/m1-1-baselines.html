@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Popularity and heuristic baselines</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m1-1">
+<article class="page">
+<h1>Popularity and heuristic baselines</h1>
+<p class="lede">Before training anything, find out how far a few lines of SQL get you. Simple baselines are often embarrassingly strong. They are the bar every model must clear, and in production they keep running as retrieval sources long after the neural models arrive.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>why popularity is both a strong baseline and a trap;</li>
+    <li>how to build domain heuristics that encode what you know about users;</li>
+    <li>what a baseline leaderboard tells you before any modelling.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>TopPop: the same list for everyone</h2>
+<p>Count how many times each item was engaged with in the training window, sort, and recommend the top K to every user. That is TopPop. It has no personalisation at all, and it is still hard to beat on many metrics, for a simple reason: interaction data is heavily skewed. A few percent of items collect most of the engagement, so "the user will engage with a popular item" is right surprisingly often.</p>
+<p>Variants worth knowing:</p>
+<ul>
+  <li><strong>Windowed popularity</strong>: count only the last day or week. Trends move fast, and last month's hits are a weak guess for next week.</li>
+  <li><strong>Segmented popularity</strong>: popular in the user's country, language, age group or device. It is cheap personalisation and an excellent cold-start fallback.</li>
+  <li><strong>Trending</strong>: rank by growth rather than volume, for example this week's count divided by last week's, smoothed for small counts.</li>
+</ul>
+
+<div class="callout catch">
+  <div class="callout-title">The catch</div>
+  <p>Popularity is self-reinforcing. Items you recommend get more engagement, which makes them more popular, which gets them recommended more. A system that leans on popularity narrows the catalog over time and starves new items. TopPop's coverage on Yambda is 0.06% of the catalog: the same 100 tracks for 37,000 users.</p>
+</div>
+
+<h2>Domain heuristics</h2>
+<p>The second family encodes something you know about how people use the product. In music, people return to artists they like. In e-commerce, people who bought a phone need a case. In news, people want what's new. Each insight becomes a few joins.</p>
+<p>The "favourite artists" heuristic for music: rank artists by how often the user liked them recently, take each artist's most popular tracks, and drop what the user already has.</p>
+
+<div class="code" data-src="src/recsys/baselines.py" data-href="$REPO/blob/main/src/recsys/baselines.py">
+<pre><code class="language-python">def artist_recommendations(train, artists, n_last_events=100, tracks_per_artist=20):
+    recent = train.sort("timestamp").group_by("uid").tail(n_last_events)
+    artist_affinity = recent.group_by(["uid", "artist_id"]).len(name="user_likes")
+
+    artist_top_tracks = (
+        train.group_by("item_id").len(name="popularity")
+        .join(artists, on="item_id", how="inner")
+        .sort("popularity", descending=True)
+        .group_by("artist_id")
+        .head(tracks_per_artist)
+    )
+
+    ranked = (
+        artist_affinity
+        .join(artist_top_tracks, on="artist_id", how="inner")
+        .join(train.select(["uid", "item_id"]), on=["uid", "item_id"], how="anti")   # drop seen
+        .sort(["uid", "user_likes", "popularity"], descending=[False, True, True])
+        .group_by("uid", maintain_order=True)
+        .agg(pl.col("item_id"))
+    )
+    return dict(ranked.iter_rows())</code></pre>
+</div>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p><b>TopPop</b> reaches Recall@100 0.031. <b>Favourite artists</b>, with no training and a handful of <code>group_by</code>s, reaches <b>0.064</b>: twice TopPop, and better than Item2Vec and item-based CF on raw counts. Its coverage is 0.61, because every user gets their own artists' catalogs. For music, artist loyalty is a very strong signal.</p>
+</div>
+
+<h2>Padding short lists</h2>
+<p>Heuristics often return fewer than K items: a user with two liked artists may only get 30 candidates. Pad short lists with popular items the user hasn't seen. In production this is the fallback that ensures the feed is never empty. In evaluation it's what makes methods comparable, because every list then has exactly K items (lesson 0.3).</p>
+<div class="code" data-src="src/recsys/baselines.py" data-href="$REPO/blob/main/src/recsys/baselines.py">
+<pre><code class="language-python">def fill_with_popular(candidates, popular, topk, users=()):
+    result = {}
+    for uid in set(candidates) | set(users):
+        items = candidates.get(uid, [])[:topk]
+        if len(items) &lt; topk:
+            seen = set(items)
+            items = items + [i for i in popular if i not in seen][: topk - len(items)]
+        result[uid] = items
+    return result</code></pre>
+</div>
+
+<h2>The leaderboard so far</h2>
+<p>Here is where every retrieval method in this course lands on Yambda, plotting accuracy against coverage. The two baselines from this lesson are labelled. Keep the chart in mind: each new method has to land up and to the right of the cheap ones to justify its cost.</p>
+<div data-widget="yambdaMap" data-highlight="toppop,artists,content,inbatch-logq"></div>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Always run TopPop and one domain heuristic first. They set the bar, expose bugs in your evaluation (a fancy model below TopPop usually means a bug, not a bad model), and remain useful in production as cold-start and fallback retrievers.</p>
+</div>
+
+<div class="callout interview">
+  <div class="callout-title">In the interview</div>
+  <p>Name your baselines before your model: "I'd start with popularity in the user's region and a 'more from artists you like' heuristic, both as baselines and as retrieval sources for cold-start users." It shows you know that the neural model is an increment, not the whole system.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions.</p>
+  <div class="quiz-q" data-answer="1">
+    <p>A new neural retriever scores below TopPop on Recall@100. What should you suspect first?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Neural retrievers are worse than popularity.</button>
+      <button class="quiz-opt">A bug: id mapping between train and test, a leaky or misaligned split, wrong item filtering, or a biased loss (for example, in-batch without logQ).</button>
+      <button class="quiz-opt">Recall@100 is the wrong metric.</button>
+      <button class="quiz-opt">The catalog is too large.</button>
+    </div>
+    <div class="quiz-why">Any model that sees the user's history should at least learn "popular things are likely". Falling below that usually means something upstream is broken. On Yambda, the one model below TopPop was a Transformer trained without logQ correction.</div>
+  </div>
+  <div class="quiz-q" data-answer="2">
+    <p>Why is windowed popularity (last 7 days) usually better than all-time popularity?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">It has more data.</button>
+      <button class="quiz-opt">It is cheaper to compute.</button>
+      <button class="quiz-opt">Demand drifts. Recent popularity predicts next week's engagement better than counts dominated by old hits.</button>
+      <button class="quiz-opt">It increases coverage.</button>
+    </div>
+    <div class="quiz-why">The test window is the near future, so the nearest past is the best popularity estimate. Too short a window is noisy, so tune it like any hyperparameter.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>What role do heuristics play once a neural retriever is in production?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">They stay as additional retrieval sources and fallbacks, covering reasons to recommend the embedding model misses (followed artists, trending, cold start).</button>
+      <button class="quiz-opt">None; they are replaced.</button>
+      <button class="quiz-opt">Only for offline evaluation.</button>
+      <button class="quiz-opt">They replace the ranker.</button>
+    </div>
+    <div class="quiz-why">Retrieval is a union of sources. The ranker decides which candidates win, so a cheap source that sometimes contributes good items is almost free to keep.</div>
+  </div>
+</section>
+
+<section class="check">
+  <h2>Exercise</h2>
+  <div class="exercise">
+    <h3><span class="x-num">1.1</span>Trending with smoothing</h3>
+    <p>Write a polars expression that ranks items by "trendiness": this week's count \(c_1\) relative to last week's \(c_0\). A raw ratio \(c_1 / c_0\) puts an item with 3 plays after 1 above a hit that doubled from 10,000 to 20,000. Fix that.</p>
+    <details><summary>Hint</summary><div>Add pseudo-counts to both numerator and denominator, or rank by a lower confidence bound.</div></details>
+    <details><summary>Solution</summary><div>
+<pre><code class="language-python">PRIOR = 50   # pseudo-count; tune it
+trend = (
+    counts  # columns: item_id, c0 (last week), c1 (this week)
+    .with_columns(score=((pl.col("c1") + PRIOR) / (pl.col("c0") + PRIOR)).log()
+                        * pl.col("c1").log1p())   # also reward volume
+    .sort("score", descending=True)
+)</code></pre>
+      <p>The prior shrinks small-count ratios toward 1, and the <code>log1p(c1)</code> factor keeps tiny items from topping the list. Tune <code>PRIOR</code> offline by checking how well the trend list predicts next week's growth.</p>
+    </div></details>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Cremonesi, Koren, Turrin. <a href="https://dl.acm.org/doi/10.1145/1864708.1864721" target="_blank" rel="noopener">Performance of Recommender Algorithms on Top-N Recommendation Tasks</a>. RecSys 2010. Shows how strong popularity is on accuracy metrics.</li>
+    <li>Ferrari Dacrema, Cremonesi, Jannach. <a href="https://arxiv.org/abs/1907.06902" target="_blank" rel="noopener">Are We Really Making Much Progress? A Worrying Analysis of Recent Neural Recommendation Approaches</a>. RecSys 2019. Tuned simple baselines beat many published neural models.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="../assets/data/yambda.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

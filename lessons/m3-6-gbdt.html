@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gradient boosting as a ranker</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m3-6">
+<article class="page">
+<h1>Gradient boosting as a ranker</h1>
+<p class="lede">Gradient-boosted trees ran much of industrial ranking before deep learning, and in many companies they still do. They need no feature scaling, handle missing values, train fast on a CPU and are hard to beat on dense tabular features. Knowing where they still win, and where they stop, is part of choosing a ranker.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>why GBDTs are strong on counter-style ranking features;</li>
+    <li>how they handle categorical ids, and the leakage trap CatBoost was built to avoid;</li>
+    <li>pointwise vs learning-to-rank objectives (LambdaMART, YetiRank);</li>
+    <li>where neural rankers pull ahead, and how the two are combined.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>Why trees fit ranking features</h2>
+<p>Ranking features are mostly counters and rates: skewed, on different scales, often missing for new users and items, and interacting through thresholds ("if the user has played this artist more than 5 times AND the track is new…"). Trees are invariant to monotonic transforms, so there's no need to encode or normalise. Each split is a threshold, and depth-\(d\) trees learn interactions of order \(d\) directly. A tuned LightGBM, XGBoost or CatBoost model is often the strongest first ranker a team builds, and a hard baseline for neural models.</p>
+
+<h2>Categorical ids and target leakage</h2>
+<p>Trees can't use a million-valued id directly. The usual trick is <strong>target encoding</strong>: replace each category with the mean label for that category. Computed naively on the training set, each row's encoding includes its own label, which is leakage, and the model learns to trust a feature that won't be as informative at serving time.</p>
+<p>CatBoost's <strong>ordered target statistics</strong> fix this. Rows are processed in a random order, and each row's encoding uses only the rows <em>before</em> it, like an online counter. CatBoost applies the same idea to boosting itself ("ordered boosting") to remove a related shift in the gradients. It is also the reason CatBoost tends to work well out of the box on high-cardinality categoricals.</p>
+
+<div class="code" data-src="scripts/run_ranking.py" data-href="$REPO/blob/main/scripts/run_ranking.py">
+<pre><code class="language-python">from catboost import CatBoostClassifier, Pool
+
+frame = pd.DataFrame(train.dense[rows], columns=list(DENSE_COLUMNS))   # 15 lagged counters
+for i, c in enumerate(["uid", "item_id"]):
+    frame[c] = train.sparse[rows, i].astype(str)                          # categorical ids
+pool = Pool(frame, label=train.labels[rows, FULL], cat_features=["uid", "item_id"])
+
+model = CatBoostClassifier(iterations=500, depth=8, learning_rate=0.1, thread_count=-1)
+model.fit(pool)</code></pre>
+</div>
+
+<h2>Pointwise or learning-to-rank</h2>
+<p>The code above is pointwise: it predicts each label independently. GBDT libraries also offer ranking objectives that optimise the order within a group (a query, session or user):</p>
+<ul>
+  <li><strong>LambdaMART</strong> (Burges, 2010): pairwise gradients weighted by how much swapping the pair would change nDCG. It is the classic learning-to-rank workhorse in search.</li>
+  <li><strong>YetiRank</strong> and other CatBoost ranking losses: pairwise objectives with randomised pair weights.</li>
+</ul>
+<p>Learning-to-rank objectives fit ranking metrics more directly but give uncalibrated scores. When scores feed a value model or an auction, pointwise models with calibration are usually preferred. When only the order matters, ranking objectives often win on nDCG.</p>
+
+<h2>On real data</h2>
+<div data-widget="yambdaRanking" data-highlight="catboost,mlp,dcn"></div>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>CatBoost with 500 trees of depth 8, trained on a 3M-row sample with user and track ids as categorical features, reached <b>0.588</b> pairwise accuracy on full plays in about 20 minutes on a CPU. The neural rankers reached <b>0.597–0.598</b> in 1.5–3 minutes per epoch on a laptop GPU, using all 5.95M rows, hashed artist and album lists, and learned embeddings.</p>
+  <p>Fairness matters here: CatBoost saw half the rows, no artist or album lists, and a pointwise loss. That's an honest default-vs-default comparison, not a verdict. Like every full-play model, it scored below random on likes (0.487).</p>
+</div>
+
+<h2>When neural rankers win, and how to combine</h2>
+<p>Neural rankers pull ahead when the signal lives in <strong>large id spaces and sequences</strong>: learned embeddings for millions of items, attention over the user's recent history, list-valued features, multi-task heads sharing one representation, and continuous streaming training. Trees remain competitive or better on smaller data, dense hand-built features and tight latency budgets.</p>
+<p>The two are often combined:</p>
+<ul>
+  <li><strong>Trees as feature transformers.</strong> Facebook's ads model (He et al., 2014) fed GBDT leaf indices as categorical features into a logistic regression. The trees learn the crosses and the linear model trains fast on fresh data.</li>
+  <li><strong>Neural outputs as tree features.</strong> Two-tower scores, embedding similarities and neural predictions become inputs to a GBDT final ranker. This is a common pattern in search and e-commerce.</li>
+  <li><strong>A GBDT pre-ranker</strong> cuts thousands of candidates to hundreds before a heavier neural ranker.</li>
+</ul>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Build a GBDT ranker first. It is a strong baseline, a feature-importance tool and a sanity check for your features. Move to neural rankers when you have large id spaces, sequences or multiple tasks to exploit, and compare them on equal data.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions.</p>
+  <div class="quiz-q" data-answer="0">
+    <p>Why is naive target encoding of item ids a leak?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Each row's encoding is computed from labels that include that row's own label, so the feature is more predictive in training than it can be at serving time.</button>
+      <button class="quiz-opt">It uses the test set.</button>
+      <button class="quiz-opt">It creates too many features.</button>
+      <button class="quiz-opt">Trees can't split on encoded values.</button>
+    </div>
+    <div class="quiz-why">The leak is worst for rare ids, where one row's label is a large share of the mean. Ordered statistics or out-of-fold encoding fix it.</div>
+  </div>
+  <div class="quiz-q" data-answer="2">
+    <p>Scores from your ranker are multiplied by a predicted value and compared across item types. Which objective fits better?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">LambdaMART, because it optimises nDCG.</button>
+      <button class="quiz-opt">YetiRank.</button>
+      <button class="quiz-opt">A pointwise log-loss model, calibrated, because the scores are used as probabilities.</button>
+      <button class="quiz-opt">Any; scores are interchangeable.</button>
+    </div>
+    <div class="quiz-why">Ranking objectives guarantee order within a group, not meaningful magnitudes across groups.</div>
+  </div>
+  <div class="quiz-q" data-answer="3">
+    <p>Where do neural rankers typically gain the most over GBDTs?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Small datasets with dense features.</button>
+      <button class="quiz-opt">When latency must be under 1 ms per batch on a CPU.</button>
+      <button class="quiz-opt">When features are already well-engineered counters only.</button>
+      <button class="quiz-opt">Large id spaces, user history sequences, list-valued features and shared multi-task representations.</button>
+    </div>
+    <div class="quiz-why">Learned embeddings and sequence models exploit structure trees can't represent compactly.</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Prokhorenkova et al. <a href="https://arxiv.org/abs/1706.09516" target="_blank" rel="noopener">CatBoost: Unbiased Boosting with Categorical Features</a>. NeurIPS 2018.</li>
+    <li>Ke et al. <a href="https://papers.nips.cc/paper/6907-lightgbm-a-highly-efficient-gradient-boosting-decision-tree" target="_blank" rel="noopener">LightGBM: A Highly Efficient Gradient Boosting Decision Tree</a>. NeurIPS 2017.</li>
+    <li>Burges. <a href="https://www.microsoft.com/en-us/research/publication/from-ranknet-to-lambdarank-to-lambdamart-an-overview/" target="_blank" rel="noopener">From RankNet to LambdaRank to LambdaMART: An Overview</a>. 2010.</li>
+    <li>He et al. <a href="https://research.facebook.com/publications/practical-lessons-from-predicting-clicks-on-ads-at-facebook/" target="_blank" rel="noopener">Practical Lessons from Predicting Clicks on Ads at Facebook</a>. ADKDD 2014.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="../assets/data/yambda.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DLRM, AutoInt, FinalMLP, MaskNet</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m3-5">
+<article class="page">
+<h1>DLRM, AutoInt, FinalMLP, MaskNet</h1>
+<p class="lede">After DeepFM and DCN came a long line of interaction architectures, each with a benchmark table showing it on top. This lesson gives you the one idea behind each and a sober guide to choosing, informed by benchmarks that re-ran them all under equal tuning.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>the core mechanism of DLRM, xDeepFM, AutoInt, FinalMLP and MaskNet;</li>
+    <li>what open benchmarks found when these models were compared fairly;</li>
+    <li>a practical order of things to try for a new ranking problem.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>The zoo, one idea each</h2>
+
+<h3>DLRM (Meta, 2019)</h3>
+<p>Dense features go through a <em>bottom MLP</em> into the same dimension as the sparse embeddings. Then the model takes the <strong>dot product of every pair</strong> of vectors (FM-style interactions, but between whole field vectors), concatenates those scalars with the dense vector, and passes them to a <em>top MLP</em>. DLRM's main contribution was as much systems as modelling: a reference design for training with model-parallel embedding tables and data-parallel MLPs.</p>
+
+<h3>xDeepFM (2018)</h3>
+<p>The Compressed Interaction Network (CIN) builds explicit high-order interactions <em>vector-wise</em>. Each layer takes outer products between the previous layer's feature maps and the original field embeddings, then compresses them with learned filters, similar to a convolution over the interaction tensor. It is expressive and expensive: the intermediate tensor grows with fields² × feature maps.</p>
+
+<h3>AutoInt (2019)</h3>
+<p>Each field embedding is a token, and multi-head self-attention over the fields learns which fields interact. Stacking attention layers yields higher orders. Attention weights give some interpretability ("this prediction relied on user×genre"). In ranking the same idea now appears with sequences: the user's history and the candidate item attend to each other (DIN, and target-attention modules in general).</p>
+
+<h3>FinalMLP (2023)</h3>
+<p>The question here: how far can plain MLPs go? Two MLP streams see differently gated views of the input, chosen by a learned feature-selection gate, and are fused with a multi-head bilinear layer. The authors report that this two-stream MLP matches or beats explicit interaction models on standard CTR benchmarks.</p>
+
+<h3>MaskNet (Weibo, 2021)</h3>
+<p>An <em>instance-guided mask</em> computed from all features by a small MLP is multiplied elementwise into the feature embeddings and hidden layers. That is multiplicative interaction where every instance picks its own emphasis. MaskBlocks can be stacked in series or in parallel. Twitter's open-sourced home-timeline ranker uses a parallel MaskNet.</p>
+
+<h2>Side by side</h2>
+<table>
+  <thead><tr><th>Model</th><th>How interactions are formed</th><th>Explicit order</th><th>Cost driver</th></tr></thead>
+  <tbody>
+    <tr><td>DeepFM</td><td>FM dot products + MLP</td><td>2</td><td>cheap</td></tr>
+    <tr><td>DCN-v2</td><td>\(\mathbf{x}_0 \odot (W \mathbf{x}_l)\)</td><td>\(L+1\)</td><td>\(d \cdot r\) per layer</td></tr>
+    <tr><td>DLRM</td><td>pairwise dots of field vectors</td><td>2</td><td>fields²</td></tr>
+    <tr><td>xDeepFM</td><td>CIN outer products</td><td>\(L+1\), vector-wise</td><td>fields² × maps</td></tr>
+    <tr><td>AutoInt</td><td>self-attention over fields</td><td>grows with depth</td><td>fields² per head</td></tr>
+    <tr><td>FinalMLP</td><td>gated two-stream MLP + bilinear fusion</td><td>implicit</td><td>MLP width</td></tr>
+    <tr><td>MaskNet</td><td>instance-guided multiplicative masks</td><td>implicit, multiplicative</td><td>MLP width</td></tr>
+  </tbody>
+</table>
+
+<h2>What fair benchmarks found</h2>
+<p>When the FuxiCTR / BARS project re-implemented dozens of CTR models and tuned each one with the same budget on the same splits (Zhu et al., 2021), most of the reported gaps shrank to the third decimal of AUC, and many "state of the art" claims didn't reproduce. A well-tuned DNN or DCN-v2 was hard to beat, and the ordering of the top models changed from dataset to dataset. The same pattern appears in retrieval: Ferrari Dacrema et al. (2019) found that tuned simple baselines beat most neural recommenders they could reproduce.</p>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>The ranking experiments saw the same flatness: MLP, DCN-v2 and a DCN-v2 mixture of experts all landed within 0.001 of each other. The changes that moved the metric were elsewhere. Adding a <b>like head</b> took like-accuracy from below random (0.48) to 0.544. A <b>second epoch</b> cost 0.017. The <b>head-combination rule</b> could undo full-play accuracy completely (0.597 → 0.49). Labels, training regime and how scores are used beat architecture.</p>
+</div>
+
+<h2>A practical order of things to try</h2>
+<ol>
+  <li><strong>Features and labels first.</strong> User×item counters, recency features, the right engagement labels. This is where most of the gain is.</li>
+  <li><strong>A strong simple model.</strong> GBDT (next lesson) or an MLP over well-encoded features, trained for one epoch.</li>
+  <li><strong>DCN-v2 low-rank, stacked.</strong> A cheap, widely deployed upgrade. Keep it if the ablation shows a gain.</li>
+  <li><strong>Sequence and target attention</strong> over the user's recent items against the candidate. On behaviour-rich products this is usually the biggest architectural win, much more than another interaction block.</li>
+  <li><strong>Multi-task heads</strong> for each engagement you care about (Module 4).</li>
+  <li>Only then, exotic interaction blocks, A/B tested, because offline gains in the third decimal often don't survive online.</li>
+</ol>
+
+<div class="callout interview">
+  <div class="callout-title">In the interview</div>
+  <p>Don't recite the zoo. Pick one architecture (DCN-v2 or an MLP with target attention), justify it, and say how you'd check that its complexity pays off: "I'd ablate against an MLP on the same features." Knowing that benchmarks show small gaps is a sign of experience, not of ignorance.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Two questions.</p>
+  <div class="quiz-q" data-answer="2">
+    <p>DLRM's interaction layer is closest to which earlier model?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Wide &amp; Deep's wide part.</button>
+      <button class="quiz-opt">DCN v1.</button>
+      <button class="quiz-opt">A factorisation machine, with pairwise dot products between field embeddings.</button>
+      <button class="quiz-opt">A Transformer.</button>
+    </div>
+    <div class="quiz-why">DLRM keeps the pairwise dot products as separate features for the top MLP instead of summing them as an FM does.</div>
+  </div>
+  <div class="quiz-q" data-answer="1">
+    <p>A paper reports +0.3% AUC for a new interaction block. Before adopting it, what matters most?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Whether it uses attention.</button>
+      <button class="quiz-opt">Whether the baselines were tuned with the same budget, and whether the gain holds on your data in an ablation and then online.</button>
+      <button class="quiz-opt">The number of citations.</button>
+      <button class="quiz-opt">Whether it has more parameters.</button>
+    </div>
+    <div class="quiz-why">Fair benchmarks show many such gains disappear under equal tuning. Your data and your online metric decide.</div>
+  </div>
+</section>
+
+<section class="check">
+  <h2>Exercise</h2>
+  <div class="exercise">
+    <h3><span class="x-num">3.5</span>DLRM interaction</h3>
+    <p>Given field vectors <code>z</code> of shape (batch, F, d), including the bottom-MLP output as one of the F fields, return the F(F−1)/2 pairwise dot products per example, without a Python loop over pairs.</p>
+    <details><summary>Hint</summary><div><code>z @ z.transpose(1, 2)</code> gives all F × F dots. Keep the strict upper triangle.</div></details>
+    <details><summary>Solution</summary><div>
+<pre><code class="language-python">def dlrm_interaction(z):
+    F = z.shape[1]
+    gram = torch.bmm(z, z.transpose(1, 2))               # (batch, F, F)
+    iu = torch.triu_indices(F, F, offset=1, device=z.device)
+    return gram[:, iu[0], iu[1]]                          # (batch, F*(F-1)/2)</code></pre>
+      <p>Concatenate the result with the dense vector and feed it to the top MLP.</p>
+    </div></details>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Naumov et al. <a href="https://arxiv.org/abs/1906.00091" target="_blank" rel="noopener">Deep Learning Recommendation Model for Personalization and Recommendation Systems (DLRM)</a>. 2019.</li>
+    <li>Lian et al. <a href="https://arxiv.org/abs/1803.05170" target="_blank" rel="noopener">xDeepFM: Combining Explicit and Implicit Feature Interactions</a>. KDD 2018.</li>
+    <li>Song et al. <a href="https://arxiv.org/abs/1810.11921" target="_blank" rel="noopener">AutoInt: Automatic Feature Interaction Learning via Self-Attentive Neural Networks</a>. CIKM 2019.</li>
+    <li>Mao et al. <a href="https://arxiv.org/abs/2304.00902" target="_blank" rel="noopener">FinalMLP: An Enhanced Two-Stream MLP Model for CTR Prediction</a>. AAAI 2023.</li>
+    <li>Wang, She, Zhang. <a href="https://arxiv.org/abs/2102.07619" target="_blank" rel="noopener">MaskNet: Introducing Feature-Wise Multiplication to CTR Ranking Models by Instance-Guided Mask</a>. 2021.</li>
+    <li>Zhu et al. <a href="https://arxiv.org/abs/2009.05794" target="_blank" rel="noopener">Open Benchmarking for Click-Through Rate Prediction</a>. CIKM 2021.</li>
+    <li>Zhou et al. <a href="https://arxiv.org/abs/1706.06978" target="_blank" rel="noopener">Deep Interest Network for Click-Through Rate Prediction</a>. KDD 2018.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

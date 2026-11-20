@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Matrix factorisation and ALS</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m1-3">
+<article class="page">
+<h1>Matrix factorisation and ALS</h1>
+<p class="lede">Matrix factorisation compresses the whole user-item matrix into two small tables of vectors, so that a dot product predicts preference. It is the direct ancestor of the two-tower model, and with implicit feedback and alternating least squares it remains a baseline that many neural models struggle to beat.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>the implicit-feedback MF objective: preference, confidence and the role of every zero;</li>
+    <li>why alternating least squares solves it exactly and efficiently;</li>
+    <li>where ALS beats item-to-item CF, and what it costs in coverage.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>From neighbourhoods to factors</h2>
+<p>Item-to-item CF only connects items that were directly co-liked. Matrix factorisation instead assumes the matrix has low-rank structure: each user \(u\) and item \(i\) get a vector in \(\mathbb{R}^k\), and the preference is their dot product \(\hat p_{ui} = \mathbf{x}_u^\top \mathbf{y}_i\). With \(k\) in the tens or hundreds, the factors must capture broad tastes, such as "likes 90s hip-hop" or "listens to ambient at night". That lets them connect items no single user has paired, which is <em>transitive</em> similarity.</p>
+
+<h2>The implicit-feedback objective</h2>
+<p>With explicit ratings you would fit only the observed cells. With implicit feedback that fails: every observed cell is a positive, so the trivial solution "predict 1 everywhere" fits perfectly. Hu, Koren and Volinsky (2008) fit <em>every</em> cell, observed or not, but trust them differently:</p>
+$$\min_{X, Y} \sum_{u, i} c_{ui}\left(p_{ui} - \mathbf{x}_u^\top \mathbf{y}_i\right)^2 + \lambda\left(\sum_u \lVert \mathbf{x}_u \rVert^2 + \sum_i \lVert \mathbf{y}_i \rVert^2\right)$$
+<ul>
+  <li><strong>Preference</strong> \(p_{ui} = \mathbb{1}[r_{ui} > 0]\): did the user engage at all?</li>
+  <li><strong>Confidence</strong> \(c_{ui} = 1 + \alpha\, r_{ui}\): how sure we are. Unobserved cells get confidence 1 (a weak "probably not"). Observed cells get more, growing with the count.</li>
+</ul>
+<p>Every zero is in the loss, so the model learns that unobserved items are mostly irrelevant, the same assumption negative sampling makes, but here applied to all cells exactly.</p>
+
+<h2>Alternating least squares</h2>
+<p>The objective sums over all users × items, billions of cells, so plain SGD is hopeless. But fix the item factors \(Y\) and the problem for each user is an ordinary weighted least-squares regression with a closed-form solution:</p>
+$$\mathbf{x}_u = \left(Y^\top C_u Y + \lambda I\right)^{-1} Y^\top C_u \mathbf{p}_u$$
+<p>Then fix \(X\) and solve each item the same way, and alternate. Each half-step solves its subproblem exactly, so the loss never goes up.</p>
+<p>The trick that makes it fast: \(Y^\top C_u Y = Y^\top Y + Y^\top (C_u - I) Y\). The first term is the same for all users and computed once. The second involves only the items user \(u\) actually interacted with. The cost per sweep becomes \(O(k^2 \cdot \text{nnz} + k^3 (|U| + |I|))\), linear in the number of interactions, despite fitting every cell.</p>
+
+<div data-widget="als"></div>
+
+<p>Press <em>Step</em> a few times. Within two or three alternations the two taste groups separate, and unobserved items inside a user's group light up: user 2 never liked C, but everyone who shares their taste did. Item H, liked by both groups, scores high for almost everyone, which is popularity emerging inside the factors. Now set α to 0 and reset: the observed likes no longer get extra weight, so the model fits the many zeros more and most observed cells drop well below 1.</p>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>ALS with 128 factors and 30 iterations reached Recall@100 <b>0.081</b> on raw counts and <b>0.098</b> on TF-IDF-weighted counts, the best of all classic methods. On raw counts it ties item-based CF with TF-IDF (0.081); with TF-IDF it is clearly ahead. Unlike in item CF, IDF matters here. There's no column normalisation, so IDF lowers the confidence of likes on popular tracks, and coverage more than doubles (0.07 → 0.17).</p>
+  <p>Coverage is ALS's weak spot. Item CF with TF-IDF covers 70% of the catalog, ALS only 17%. One global low-rank model has to explain the whole matrix, and the cheapest way to cut loss is to get popular items right.</p>
+</div>
+
+<div class="code" data-src="src/recsys/matrix.py" data-href="$REPO/blob/main/src/recsys/matrix.py">
+<pre><code class="language-python">from implicit.als import AlternatingLeastSquares
+from implicit.nearest_neighbours import tfidf_weight
+
+user_items = tfidf_weight(interactions).tocsr()     # sqrt(count) * idf(item)
+model = AlternatingLeastSquares(factors=128, regularization=0.01, alpha=1.0, iterations=30)
+model.fit(user_items)
+ids, scores = model.recommend(rows, user_items[rows], N=100, filter_already_liked_items=True)</code></pre>
+</div>
+
+<h2>ALS today</h2>
+<ul>
+  <li><strong>Still competitive.</strong> Rendle et al. (2022) showed that a well-tuned iALS matches or beats many newer models on standard benchmarks. Most of the gap in papers came from tuning effort, not modelling.</li>
+  <li><strong>Relatives.</strong> EASE (Steck, 2019) is a closed-form linear item-item model with a single hyperparameter, often strong on medium catalogs. SLIM, its predecessor, learns sparse item-item weights.</li>
+  <li><strong>Limits.</strong> A user vector exists only for users seen in training (new users need a fold-in solve), there are no side features, and no notion of order. Two-tower models (Module 2) lift all three restrictions while keeping the dot product.</li>
+</ul>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Implicit ALS is a strong, fast and easy-to-tune baseline. Use confidence weighting on TF-IDF-weighted counts, tune regularisation and α on a validation window, and check coverage, since ALS tends to favour the head.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions.</p>
+  <div class="quiz-q" data-answer="1">
+    <p>Why must implicit MF include unobserved cells in the loss?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">To make the matrix dense.</button>
+      <button class="quiz-opt">If only observed cells (all positives) were fitted, predicting 1 everywhere would be a perfect and useless solution.</button>
+      <button class="quiz-opt">Because ALS requires it.</button>
+      <button class="quiz-opt">To increase coverage.</button>
+    </div>
+    <div class="quiz-why">With only positives there is nothing to contrast against. Weak negatives on unobserved cells provide that contrast.</div>
+  </div>
+  <div class="quiz-q" data-answer="3">
+    <p>What makes each ALS half-step cheap despite fitting every cell?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Sampling a subset of cells.</button>
+      <button class="quiz-opt">Using SGD.</button>
+      <button class="quiz-opt">Low-precision arithmetic.</button>
+      <button class="quiz-opt">\(Y^\top Y\) is shared by all users. Only each user's few observed items add a correction, so the cost scales with the number of interactions.</button>
+    </div>
+    <div class="quiz-why">That decomposition is the core idea of Hu et al. Without it, each user would need a pass over all items.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>TF-IDF weighting raised ALS's coverage on Yambda from 0.07 to 0.17. Why does IDF matter for ALS but not for item-based cosine?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">ALS has no per-column normalisation, so lowering popular items' counts lowers their confidence, and the model stops over-fitting the head.</button>
+      <button class="quiz-opt">ALS uses a different IDF formula.</button>
+      <button class="quiz-opt">IDF changes the number of factors.</button>
+      <button class="quiz-opt">It doesn't; the coverage change is noise.</button>
+    </div>
+    <div class="quiz-why">In ALS the counts enter as confidence weights. Down-weighting the head lets the long tail influence the factors.</div>
+  </div>
+</section>
+
+<section class="check">
+  <h2>Exercise</h2>
+  <div class="exercise">
+    <h3><span class="x-num">1.3</span>Fold in a new user</h3>
+    <p>A user signed up after training and has liked 5 tracks. Without retraining, compute their factor vector from the trained item factors <code>Y</code> (shape items × k), and recommend.</p>
+    <details><summary>Hint</summary><div>It is exactly one user half-step of ALS with \(Y\) fixed.</div></details>
+    <details><summary>Solution</summary><div>
+<pre><code class="language-python">def fold_in(Y, liked, counts, alpha=1.0, lam=0.01):
+    YtY = Y.T @ Y                                  # precompute once for all users
+    Yu = Y[liked]                                  # (n_liked, k)
+    c = 1 + alpha * np.asarray(counts)             # confidences of observed cells
+    A = YtY + Yu.T @ ((c - 1)[:, None] * Yu) + lam * np.eye(Y.shape[1])
+    b = Yu.T @ c                                   # p = 1 on observed cells
+    x = np.linalg.solve(A, b)
+    scores = Y @ x
+    scores[liked] = -np.inf
+    return np.argsort(-scores)[:100]</code></pre>
+      <p>This is how ALS serves new and fast-changing users in practice: the item side stays fixed and a k × k solve per request is cheap. <code>implicit</code> exposes it as <code>recalculate_user=True</code>.</p>
+    </div></details>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Hu, Koren, Volinsky. <a href="http://yifanhu.net/PUB/cf.pdf" target="_blank" rel="noopener">Collaborative Filtering for Implicit Feedback Datasets</a>. ICDM 2008.</li>
+    <li>Koren, Bell, Volinsky. <a href="https://ieeexplore.ieee.org/document/5197422" target="_blank" rel="noopener">Matrix Factorization Techniques for Recommender Systems</a>. IEEE Computer 2009.</li>
+    <li>Rendle, Krichene, Zhang, Koren. <a href="https://arxiv.org/abs/2110.14037" target="_blank" rel="noopener">Revisiting the Performance of iALS on Item Recommendation Benchmarks</a>. RecSys 2022.</li>
+    <li>Steck. <a href="https://arxiv.org/abs/1905.03375" target="_blank" rel="noopener">Embarrassingly Shallow Autoencoders for Sparse Data (EASE)</a>. WWW 2019.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

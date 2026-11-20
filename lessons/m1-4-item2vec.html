@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Item2Vec and content similarity</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m1-4">
+<article class="page">
+<h1>Item2Vec and content similarity</h1>
+<p class="lede">Two more ways to fill the item-to-item framework: learn item vectors from the order of user sessions, as word2vec learns words from sentences, or take them from the content itself. The second option produces one of the most instructive negative results in this course.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>how Item2Vec and Prod2Vec adapt word2vec to interaction sequences;</li>
+    <li>when content embeddings help, and why "sounds alike" isn't "liked by the same people";</li>
+    <li>how all the classic methods compare on one dataset.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>Sessions as sentences</h2>
+<p>word2vec learns a vector for each word by predicting words from their neighbours in sentences. Replace sentences with users' chronological histories and words with items, and you get <strong>Item2Vec</strong> (Barkan and Koenigstein, 2016) and <strong>Prod2Vec</strong> (Grbovic et al., 2015). Items that appear in similar contexts (played before and after the same things) end up with similar vectors.</p>
+<p>Compared with co-occurrence CF, the window adds a notion of <em>locality</em>. Two items count as related if they appear within a few steps of each other, not merely anywhere in the same history. That suits sessions with a coherent intent, such as a shopping trip or a listening mood.</p>
+
+<div class="code" data-src="src/recsys/item2item.py" data-href="$REPO/blob/main/src/recsys/item2item.py">
+<pre><code class="language-python">from gensim.models import Word2Vec
+
+sequences = train.group_by("uid").agg(pl.col("item_id").sort_by("timestamp"))["item_id"].to_list()
+corpus = [[str(i) for i in seq] for seq in sequences]
+w2v = Word2Vec(sentences=corpus, vector_size=100, window=5, min_count=1, sg=0, epochs=5)
+# neighbours = exact top-K cosine over w2v.wv.vectors, then the same time-decayed aggregation</code></pre>
+</div>
+
+<p>Production variants add structure to the context. Airbnb (Grbovic and Cheng, 2018) used the eventually booked listing as a <em>global context</em> for every click in a session, so all clicks learn to point toward what converts. It also added same-market negatives so the embeddings separate listings <em>within</em> a city rather than just separating cities.</p>
+
+<div class="callout catch">
+  <div class="callout-title">The catch</div>
+  <p>word2vec's defaults come from language. The <code>sample</code> parameter (subsampling of frequent tokens) and the negative-sampling exponent (0.75) control how popular items are treated. Caselles-Dupré et al. (2018) showed that tuning these for recommendation data changes results a lot. Out of the box, Item2Vec is a mediocre baseline. Tuned, it can be strong.</p>
+</div>
+
+<h2>Content similarity</h2>
+<p>The other source of item vectors is the item itself: audio embeddings for tracks, text embeddings for articles, image embeddings for products. They have one decisive advantage: they exist before anyone has interacted with the item. That makes them the natural answer to cold start.</p>
+<p>The question is whether they capture what drives engagement.</p>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>Yambda ships pretrained audio embeddings for most tracks. Item-to-item over those embeddings (exact cosine neighbours, same aggregation as item CF) reached Recall@100 <b>0.031</b>, the same as TopPop, despite covering <b>91%</b> of the catalog. Two tracks that sound alike are often not liked by the same people: the same genre spans very different artists, eras and audiences. Item2Vec, learned from behaviour, reached 0.047, and item CF with TF-IDF 0.081.</p>
+  <p>The same lesson came back later. Semantic IDs built from these content embeddings, used alone as item representations in a Transformer, stalled at TopPop level too. Content is a <em>prior</em> for new items, not a substitute for behaviour.</p>
+</div>
+
+<p>In practice, content and behaviour are combined. Content features go into the item tower of a two-tower model (lesson 2.2), so new items get a reasonable vector immediately and behaviour takes over as interactions accumulate. Or content similarity runs as one retrieval source among several, given a small quota.</p>
+
+<h2>The classic leaderboard</h2>
+<div data-widget="yambdaMap" data-highlight="toppop,artists,content,item2vec,cf-tfidf,als-tfidf"></div>
+<p>Read the map from the bottom-left. TopPop has no coverage. Content similarity has coverage but no accuracy. Heuristics and neighbourhood methods spread across the middle. ALS is the most accurate classic method and also the most head-heavy. The two-tower and sequential models (teal and purple) are the only ones that move clearly up. Where each one lands on the coverage axis depends mostly on the loss, as Module 2 shows.</p>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Behavioural similarity beats content similarity for warm items. Use content for cold start and as features, not as the main retrieval signal. If you use Item2Vec, tune the frequency-related hyperparameters, since language defaults don't transfer.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions.</p>
+  <div class="quiz-q" data-answer="2">
+    <p>Content-based item-to-item has very high coverage but low recall on Yambda. What is the best explanation?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">The embeddings are low quality.</button>
+      <button class="quiz-opt">Content methods can't be evaluated offline.</button>
+      <button class="quiz-opt">Content neighbours are spread evenly over the catalog because they ignore popularity and behaviour. Acoustic similarity is a weak predictor of who likes what.</button>
+      <button class="quiz-opt">Coverage and recall are inversely related by definition.</button>
+    </div>
+    <div class="quiz-why">The embeddings may describe the audio very well. They just answer a different question from "will this user like it".</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>What does Item2Vec's context window add over plain co-occurrence?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Locality: items are related when they appear near each other in a sequence, not just anywhere in the same history.</button>
+      <button class="quiz-opt">Explicit feedback.</button>
+      <button class="quiz-opt">Content features.</button>
+      <button class="quiz-opt">Calibrated probabilities.</button>
+    </div>
+    <div class="quiz-why">The window captures session intent, which is why it works well for shopping sessions and playlists.</div>
+  </div>
+  <div class="quiz-q" data-answer="3">
+    <p>A new track was uploaded an hour ago with no plays. Which method can recommend it?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Item-based CF.</button>
+      <button class="quiz-opt">ALS.</button>
+      <button class="quiz-opt">Item2Vec.</button>
+      <button class="quiz-opt">Content similarity, or a model whose item tower uses content features.</button>
+    </div>
+    <div class="quiz-why">All behaviour-based methods need interactions to place an item. Content is available at upload time.</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Barkan, Koenigstein. <a href="https://arxiv.org/abs/1603.04259" target="_blank" rel="noopener">Item2Vec: Neural Item Embedding for Collaborative Filtering</a>. 2016.</li>
+    <li>Grbovic et al. <a href="https://arxiv.org/abs/1606.07154" target="_blank" rel="noopener">E-commerce in Your Inbox: Product Recommendations at Scale</a>. KDD 2015.</li>
+    <li>Grbovic, Cheng. <a href="https://dl.acm.org/doi/10.1145/3219819.3219885" target="_blank" rel="noopener">Real-time Personalization using Embeddings for Search Ranking at Airbnb</a>. KDD 2018.</li>
+    <li>Caselles-Dupré, Lesaint, Royo-Letelier. <a href="https://arxiv.org/abs/1804.04212" target="_blank" rel="noopener">Word2vec applied to Recommendation: Hyperparameters Matter</a>. RecSys 2018.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="../assets/data/yambda.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

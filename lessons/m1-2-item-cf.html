@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Item-to-item collaborative filtering</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m1-2">
+<article class="page">
+<h1>Item-to-item collaborative filtering</h1>
+<p class="lede">"People who liked this also liked…" is the oldest trick in recommendation and still one of the most deployed. It needs no user model, explains itself, and updates the moment a user does something. Getting it right comes down to how you weight the counts.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>how to turn co-occurrence counts into item-item similarity;</li>
+    <li>why weighting matters, and the surprising way TF-IDF actually helps;</li>
+    <li>how to turn per-item neighbours into a ranked list for a user.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>Similarity from co-occurrence</h2>
+<p>Write the interactions as a sparse user × item matrix \(R\). Column \(R_{:,i}\) describes item \(i\) by <em>who</em> engaged with it. Two items are similar if the same people engaged with both, which is measured by the cosine between their columns:</p>
+$$\text{sim}(i, j) = \frac{R_{:,i}^\top R_{:,j}}{\lVert R_{:,i}\rVert \, \lVert R_{:,j}\rVert}$$
+<p>The numerator counts co-occurrences, weighted by how much each user engaged. The denominator stops popular items from being "similar" to everything just because they co-occur with everything. This is item-based CF (Sarwar et al., 2001), the method behind Amazon's "customers who bought this item also bought" (Linden, Smith and York, 2003).</p>
+<p>Item-based rather than user-based, because item neighbourhoods are more stable. An item's audience changes slowly, while a user's tastes and the set of users change constantly. Item-item similarities can be computed in a nightly batch and served from a key-value store.</p>
+
+<h2>Weighting: raw counts, square root, TF-IDF</h2>
+<p>With implicit feedback, \(R_{ui}\) is a count, and some counts are huge. A user who replays one track 300 times dominates that track's column. The usual fix is TF-IDF, borrowed from text retrieval: \(\sqrt{\text{count}}\) to damp repeats, times an inverse-document-frequency factor per item. Try it on a toy matrix.</p>
+
+<div data-widget="cooccurrence"></div>
+
+<p>Two lessons hide in the widget:</p>
+<ol>
+  <li><strong>Damping repeats matters.</strong> User 1's 30 plays of A make A's column point almost entirely at user 1. Taking the square root shrinks that to 5.5, and the similarities start reflecting what <em>many</em> users co-liked.</li>
+  <li><strong>The IDF half does nothing here.</strong> TF-IDF and √counts give identical similarities. IDF multiplies each item's column by a constant, and cosine divides each column by its norm, so the constant cancels. If a library's TF-IDF option helps item-based CF, it is the square root doing the work.</li>
+</ol>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>Item-based CF went from Recall@100 <b>0.054</b> on raw counts to <b>0.081</b> with TF-IDF, a 50% gain. Some (user, track) pairs are repeated hundreds of times, and without damping they dominate the similarity. By the argument above, the entire gain comes from the square root. IDF does matter in models without column normalisation, such as ALS in the next lesson.</p>
+</div>
+
+<h2>From neighbours to a user's list</h2>
+<p>Similarities are per item. To recommend for a user, take their recent items, look up each one's neighbours, and add up the similarities. Recent items should count more, so weight each by an exponential time decay:</p>
+$$\text{score}(u, j) = \sum_{t=1}^{L} 2^{-(L - t)/\tau}\; \text{sim}(i_t, j)$$
+<p>Here \(i_1, \dots, i_L\) are the user's last \(L\) items in order and \(\tau\) is a half-life in events: an item \(\tau\) steps back counts half as much as the latest one. Finally, remove items the user already has and take the top K.</p>
+
+<div class="code" data-src="src/recsys/item2item.py" data-href="$REPO/blob/main/src/recsys/item2item.py">
+<pre><code class="language-python">def aggregate_neighbours(train, neighbours, users=None, n_last=50, half_life=25.0, topk=100):
+    per_user = train.group_by("uid").agg(
+        pl.col("item_id").sort_by("timestamp").tail(n_last).alias("recent"),
+        pl.col("item_id").unique().alias("seen"),
+    )
+    candidates = {}
+    for uid, recent, seen in per_user.iter_rows():
+        seen, length = set(seen), len(recent)
+        scores = defaultdict(float)
+        for position, item in enumerate(recent, start=1):
+            weight = 2.0 ** (-(length - position) / half_life)
+            for cand, sim in neighbours.get(item, ()):
+                if cand not in seen:
+                    scores[cand] += weight * sim
+        best = heapq.nlargest(topk, scores.items(), key=lambda kv: kv[1])
+        candidates[uid] = [cand for cand, _ in best]
+    return candidates</code></pre>
+</div>
+
+<p>The same aggregation works for <em>any</em> source of item similarity: co-occurrence, learned embeddings (lesson 1.4), or content. That makes item-to-item a framework rather than a single model.</p>
+
+<h2>Engineering notes</h2>
+<ul>
+  <li><strong>Keep only the top neighbours.</strong> Store the top 100–500 neighbours per item. A full item × item matrix is quadratic and almost all of it is noise.</li>
+  <li><strong>Shrink small supports.</strong> Two items co-liked by a single user can get cosine 1.0. Multiply by \(n_{ij}/(n_{ij} + \beta)\), where \(n_{ij}\) is the number of co-occurring users, to discount similarities backed by little evidence.</li>
+  <li><strong>Real-time.</strong> The user side is a lookup and a sum, so a user's recommendations can change after every click, with no model call.</li>
+  <li><strong>Coverage.</strong> Neighbourhoods reach deep into the catalog. On Yambda, item CF with TF-IDF covers 70% of the catalog against 17% for ALS.</li>
+</ul>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Item-to-item CF is a strong, cheap, explainable retrieval source. Use \(\sqrt{\text{count}}\) weighting, keep top-K neighbours with a support shrinkage, and aggregate over recent history with time decay. Don't expect IDF to help when similarity is cosine over columns.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions.</p>
+  <div class="quiz-q" data-answer="3">
+    <p>Why does the per-item IDF factor have no effect on item-item cosine similarity?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">IDF is computed per user.</button>
+      <button class="quiz-opt">IDF is too small to matter.</button>
+      <button class="quiz-opt">Implementations ignore it.</button>
+      <button class="quiz-opt">It scales each item's whole column by one constant, and cosine normalises each column, which removes any constant.</button>
+    </div>
+    <div class="quiz-why">\(\cos(a x, b y) = \cos(x, y)\) for positive \(a, b\). IDF only matters where columns aren't normalised.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>Two niche tracks were both liked by exactly one user and by nobody else. Their cosine similarity is 1.0. What is the fix?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Shrink by support: multiply by \(n_{ij}/(n_{ij}+\beta)\), so similarities backed by few users count less.</button>
+      <button class="quiz-opt">Remove the user.</button>
+      <button class="quiz-opt">Use raw counts instead of cosine.</button>
+      <button class="quiz-opt">Nothing; it is correct.</button>
+    </div>
+    <div class="quiz-why">The estimate is technically correct and statistically worthless. Shrinkage is the standard Bayesian-flavoured fix. A minimum-interaction filter on items helps too.</div>
+  </div>
+  <div class="quiz-q" data-answer="2">
+    <p>Why is item-based CF preferred over user-based CF at scale?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">It is more accurate in every case.</button>
+      <button class="quiz-opt">It needs no interaction data.</button>
+      <button class="quiz-opt">Item neighbourhoods change slowly and can be precomputed. The user side is just a lookup over recent items, which also makes it real-time.</button>
+      <button class="quiz-opt">Users can't be compared with cosine.</button>
+    </div>
+    <div class="quiz-why">The expensive part, the similarity, is computed offline on the stable side of the matrix. The cheap part runs per request.</div>
+  </div>
+</section>
+
+<section class="check">
+  <h2>Exercise</h2>
+  <div class="exercise">
+    <h3><span class="x-num">1.2</span>Item-item cosine with SciPy</h3>
+    <p>Given a CSR user × item count matrix <code>R</code>, compute the top-50 cosine neighbours of every item with √-count weighting, without forming a dense item × item matrix.</p>
+    <details><summary>Hint</summary><div>Normalise columns first, then compute <code>Rn.T @ Rn</code> in blocks of items and keep the top 50 of each row with <code>np.argpartition</code>.</div></details>
+    <details><summary>Solution</summary><div>
+<pre><code class="language-python">import numpy as np
+from scipy.sparse import diags
+
+def item_neighbours(R, k=50, block=2048):
+    W = R.copy().astype(np.float32)
+    W.data = np.sqrt(W.data)                                   # damp repeats
+    norms = np.sqrt(np.asarray(W.multiply(W).sum(axis=0))).ravel()
+    Wn = (W @ diags(1 / np.maximum(norms, 1e-9))).tocsc()      # unit columns
+    out = {}
+    for s in range(0, Wn.shape[1], block):
+        S = (Wn[:, s:s + block].T @ Wn).toarray()              # (block, items)
+        for r, row in enumerate(S):
+            row[s + r] = -1                                    # drop self
+            top = np.argpartition(-row, k)[:k]
+            out[s + r] = top[np.argsort(-row[top])]
+    return out</code></pre>
+      <p>The block product stays sparse-times-sparse, and only one dense block lives in memory at a time. Libraries such as <code>implicit</code> do the same thing in C++ with a fixed K per row.</p>
+    </div></details>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Sarwar, Karypis, Konstan, Riedl. <a href="https://dl.acm.org/doi/10.1145/371920.372071" target="_blank" rel="noopener">Item-based Collaborative Filtering Recommendation Algorithms</a>. WWW 2001.</li>
+    <li>Linden, Smith, York. <a href="https://ieeexplore.ieee.org/document/1167344" target="_blank" rel="noopener">Amazon.com Recommendations: Item-to-Item Collaborative Filtering</a>. IEEE Internet Computing 2003.</li>
+    <li>Smith, Linden. <a href="https://ieeexplore.ieee.org/document/7927889" target="_blank" rel="noopener">Two Decades of Recommender Systems at Amazon.com</a>. IEEE Internet Computing 2017.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

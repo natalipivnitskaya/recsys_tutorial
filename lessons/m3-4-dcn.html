@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DCN and DCN-v2</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m3-4">
+<article class="page">
+<h1>DCN and DCN-v2</h1>
+<p class="lede">An FM stops at pairs. Deep & Cross Networks build interactions of any chosen order explicitly, one layer per order, at a cost close to a linear layer. DCN-v2 is one of the most widely deployed ranking architectures, and also a good example of how to measure whether explicit crosses earn their keep.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>how a cross layer raises the interaction order by one;</li>
+    <li>what changed from DCN to DCN-v2, and the low-rank and mixture-of-experts variants;</li>
+    <li>stacked vs parallel structures;</li>
+    <li>a real case where crosses added nothing, and why.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>The cross layer</h2>
+<p>Let \(\mathbf{x}_0 \in \mathbb{R}^d\) be the concatenated feature embeddings. A DCN-v2 cross layer computes</p>
+$$\mathbf{x}_{l+1} = \mathbf{x}_0 \odot \left(W_l \mathbf{x}_l + \mathbf{b}_l\right) + \mathbf{x}_l$$
+<p>Read it coordinate by coordinate. \(W_l \mathbf{x}_l\) forms weighted sums of the current features, and multiplying elementwise by \(\mathbf{x}_0\) multiplies each sum by an original feature. If \(\mathbf{x}_l\) contains polynomials of degree up to \(l+1\), then \(\mathbf{x}_{l+1}\) contains degree up to \(l+2\). The residual term \(+\mathbf{x}_l\) keeps all the lower orders. <strong>\(L\) layers give every interaction of order up to \(L+1\)</strong>, each with a learned weight.</p>
+
+<h2>DCN → DCN-v2</h2>
+<p>The original DCN (Wang et al., 2017) used a <em>vector</em> instead of a matrix: \(\mathbf{x}_{l+1} = \mathbf{x}_0 \mathbf{x}_l^\top \mathbf{w}_l + \mathbf{b}_l + \mathbf{x}_l\). Every layer then costs only \(2d\) parameters, but \(\mathbf{x}_l^\top \mathbf{w}_l\) is a scalar, so the layer can only rescale \(\mathbf{x}_0\). That is far too little expressiveness for production data. DCN-v2 (Wang et al., 2021) uses the full matrix \(W_l\), at \(d^2\) parameters per layer, and makes it affordable with two tricks:</p>
+<ul>
+  <li><strong>Low rank.</strong> \(W = U V^\top\) with rank \(r \ll d\). The paper observes that learned \(W\) matrices have rapidly decaying spectra, so little is lost.</li>
+  <li><strong>Mixture of low-rank experts.</strong> \(K\) low-rank experts per layer, mixed by a gate that depends on the input. Different feature regions get different crosses.</li>
+</ul>
+
+<div data-widget="dcn"></div>
+<p>At the defaults (280 inputs, 3 layers, rank 64), the low-rank cross network has about 108K parameters, less than half of the 512-256 MLP that follows it, while computing every interaction up to order 4 explicitly. The full-rank version would cost more than the MLP.</p>
+
+<div class="code" data-src="src/recsys/ranking/models.py" data-href="$REPO/blob/main/src/recsys/ranking/models.py">
+<pre><code class="language-python">class CrossNetwork(nn.Module):
+    """x_{l+1} = x_l + sum_k g_k(x_l) * x0 ⊙ (U_k V_kᵀ x_l + b_k)."""
+
+    def __init__(self, dim, num_layers, rank, num_experts=1):
+        super().__init__()
+        self.V = nn.ParameterList([nn.Parameter(torch.randn(num_experts, dim, rank) / dim ** 0.5) for _ in range(num_layers)])
+        self.U = nn.ParameterList([nn.Parameter(torch.randn(num_experts, rank, dim) / rank ** 0.5) for _ in range(num_layers)])
+        self.b = nn.ParameterList([nn.Parameter(torch.zeros(num_experts, dim)) for _ in range(num_layers)])
+        self.gates = nn.ModuleList([nn.Linear(dim, num_experts) for _ in range(num_layers)]) if num_experts &gt; 1 else None
+
+    def forward(self, x0):
+        x = x0
+        for layer, (V, U, b) in enumerate(zip(self.V, self.U, self.b)):
+            low_rank = torch.einsum("bd,kdr->bkr", x, V)
+            experts = x0.unsqueeze(1) * (torch.einsum("bkr,krd->bkd", low_rank, U) + b)
+            if self.gates is None:
+                mixed = experts[:, 0]
+            else:
+                weights = torch.softmax(self.gates[layer](x), dim=-1).unsqueeze(-1)
+                mixed = (weights * experts).sum(dim=1)
+            x = x + mixed
+        return x</code></pre>
+</div>
+
+<h2>Stacked or parallel</h2>
+<p>The cross network can feed the MLP (<em>stacked</em>: cross → deep → head) or run beside it (<em>parallel</em>: both read \(\mathbf{x}_0\) and their outputs are concatenated, as in Wide &amp; Deep). The DCN-v2 paper reports that which works better depends on the dataset. Stacked is a common default.</p>
+
+<h2>Did the crosses help?</h2>
+<div data-widget="yambdaRanking" data-highlight="mlp,dcn,dcn-mix"></div>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>Three rankers with the same features, the same MLP and the same training: plain concat + MLP (0.597 on full plays), + a 3-layer low-rank DCN-v2 (0.598), + a mixture of 4 low-rank experts (0.598). All within <b>0.001</b>. Each was run once, so a gap that small can't be told apart from seed noise. The explicit crosses added nothing measurable.</p>
+  <p>The likely reason: the inputs were already strong, pre-crossed signals. The user×track counters are interactions computed in the data pipeline. With features this informative, the MLP captures what's left. Crosses tend to pay off when the input is many raw sparse fields whose combinations carry the signal, which is the classic CTR setting the papers benchmark on.</p>
+</div>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>DCN-v2 (low-rank, stacked) is a solid default ranker architecture that costs little. But always run the ablation, an MLP over the same inputs. If explicit user×item counters already exist, the gain from learned crosses may be zero, and the simpler model is easier to serve.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions.</p>
+  <div class="quiz-q" data-answer="1">
+    <p>A DCN-v2 network has 3 cross layers. What is the highest interaction order it represents explicitly?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">3</button>
+      <button class="quiz-opt">4</button>
+      <button class="quiz-opt">6</button>
+      <button class="quiz-opt">8</button>
+    </div>
+    <div class="quiz-why">Each layer multiplies by \(\mathbf{x}_0\) once, raising the order by one, starting from order 1. So \(L\) layers reach order \(L+1\).</div>
+  </div>
+  <div class="quiz-q" data-answer="3">
+    <p>What was the main weakness of the original DCN cross layer?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Too many parameters.</button>
+      <button class="quiz-opt">No residual connection.</button>
+      <button class="quiz-opt">It couldn't be trained with SGD.</button>
+      <button class="quiz-opt">\(\mathbf{x}_l^\top \mathbf{w}\) is a scalar, so each layer can only rescale \(\mathbf{x}_0\). Too little expressiveness.</button>
+    </div>
+    <div class="quiz-why">DCN-v2 restores expressiveness with a matrix and recovers efficiency with low rank.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>Adding a cross network to an MLP ranker doesn't improve the offline metric. What should you conclude?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">The interactions it would learn are probably already available, through engineered cross features or the MLP itself. Keep the simpler model unless other data says otherwise.</button>
+      <button class="quiz-opt">The cross network is implemented wrongly.</button>
+      <button class="quiz-opt">Use more cross layers until it helps.</button>
+      <button class="quiz-opt">Switch to full rank.</button>
+    </div>
+    <div class="quiz-why">Architecture gains depend on the input. An ablation that shows no gain is a valid and useful result.</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Wang, Fu, Fu, Wang. <a href="https://arxiv.org/abs/1708.05123" target="_blank" rel="noopener">Deep &amp; Cross Network for Ad Click Predictions</a>. ADKDD 2017.</li>
+    <li>Wang et al. <a href="https://arxiv.org/abs/2008.13535" target="_blank" rel="noopener">DCN V2: Improved Deep &amp; Cross Network and Practical Lessons for Web-scale Learning to Rank Systems</a>. WWW 2021.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="../assets/data/yambda.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>
