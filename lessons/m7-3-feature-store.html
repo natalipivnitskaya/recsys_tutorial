@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Feature stores and training/serving skew</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m7-3">
+<article class="page">
+<h1>Feature stores and training/serving skew</h1>
+<p class="lede">A ranker is trained on features computed offline from logs and served on features computed online in milliseconds. If the two computations differ even slightly, the model sees inputs in production that it never saw in training. This lesson is about making them identical, and noticing when they aren't.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>the three freshness tiers of features: batch, streaming, request;</li>
+    <li>what a feature store does, and why point-in-time correctness is its core job;</li>
+    <li>the forms of training/serving skew and the standard defences.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>Three freshness tiers</h2>
+<table>
+  <thead><tr><th>Tier</th><th>Examples</th><th>Computed</th><th>Freshness</th></tr></thead>
+  <tbody>
+    <tr><td>Batch</td><td>user's genre affinities over 90 days, item embeddings, artist popularity</td><td>daily jobs over the warehouse</td><td>hours to a day</td></tr>
+    <tr><td>Streaming</td><td>plays and skips in the last hour, item CTR in the last 15 minutes</td><td>stream processors over the event log</td><td>seconds to minutes</td></tr>
+    <tr><td>Request</td><td>time of day, device, the current query, the seed track</td><td>in the serving path</td><td>instant</td></tr>
+  </tbody>
+</table>
+<p>Fresher features are more predictive and more expensive. Session signals such as "skipped the last three upbeat tracks" often matter most, and they need streaming infrastructure.</p>
+
+<h2>What a feature store does</h2>
+<p>A feature store keeps one definition of each feature and serves it two ways:</p>
+<ul>
+  <li><strong>Online store</strong>: a low-latency key-value lookup (for example, user id to the latest feature values) for serving.</li>
+  <li><strong>Offline store</strong>: the full history of every feature value with timestamps, for building training sets.</li>
+</ul>
+<p>The key operation is the <strong>point-in-time join</strong>. For each training impression at time \(t\), fetch each feature's value <em>as it was at \(t\)</em>, not the latest value. A join on the latest value leaks the future into training (lesson 3.2). A feature store does the time-travel join correctly by construction.</p>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>The ranking dataset has the point-in-time logic built in: each of the 15 counters is computed as of <b>timestamp − 15 minutes</b>. A gap like this also mimics the delay a real streaming pipeline has before a new event reaches the online store, so training features are about as stale as serving features would be.</p>
+</div>
+
+<h2>Forms of skew</h2>
+<ul>
+  <li><strong>Logic skew.</strong> The same feature is implemented twice, in SQL for training and in Java for serving, and the two differ in edge cases: time zones, null handling, what counts as a "play".</li>
+  <li><strong>Data skew.</strong> The online feature arrives late or is missing at request time (cache miss, timeout) and falls back to a default value that training rarely saw.</li>
+  <li><strong>Freshness skew.</strong> Training used features computed instantly from complete logs. Serving sees them with pipeline delay.</li>
+  <li><strong>Distribution drift.</strong> Not a bug, but the world changing: new users, a viral item, a holiday. The model is now extrapolating.</li>
+</ul>
+
+<h2>Defences</h2>
+<ol>
+  <li><strong>One definition, two executions.</strong> Define each transformation once and compile it for both batch and online. That is the main promise of feature platforms.</li>
+  <li><strong>Log the served features.</strong> Record the exact feature vector used for every prediction, and train on those logs (sometimes called "log and wait"). Training data then matches serving by construction, including delays and fallbacks. It is the single most effective defence.</li>
+  <li><strong>Monitor.</strong> Compare feature distributions between the training window and live traffic (null rate, mean, quantiles, population stability index), and compare offline and online model scores on the same requests.</li>
+  <li><strong>Shadow before launch.</strong> Run the new model on live traffic without showing its results, and compare its scores with offline predictions for the same requests.</li>
+</ol>
+
+<div class="callout catch">
+  <div class="callout-title">The catch</div>
+  <p>Skew rarely crashes anything. The model keeps serving plausible scores, and the only symptom is an online result that's worse than offline promised. Teams often spend weeks tuning a model whose real problem is a feature computed differently in production.</p>
+</div>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Define each feature once, join point-in-time, log served features and train on them, and monitor feature distributions and score parity. When an online result disappoints, check skew before you touch the model.</p>
+</div>
+
+<div class="callout interview">
+  <div class="callout-title">In the interview</div>
+  <p>On the features board, say which tier each feature belongs to and how fresh it needs to be. Then name the skew defence explicitly: "one transformation definition, point-in-time joins, and logging served features for training."</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Two questions.</p>
+  <div class="quiz-q" data-answer="2">
+    <p>A model wins clearly offline and loses online. Which check comes first?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Retrain with more epochs.</button>
+      <button class="quiz-opt">Increase the A/B test duration.</button>
+      <button class="quiz-opt">Compare served feature values and model scores with their offline counterparts for the same requests, to look for training/serving skew.</button>
+      <button class="quiz-opt">Switch to a larger model.</button>
+    </div>
+    <div class="quiz-why">Skew is the most common cause of offline-online disagreement and the cheapest to check.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>Why does training on logged served features remove most skew?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">The training inputs are exactly what the serving path produced, including delays, defaults and bugs, so the model learns from the distribution it will see.</button>
+      <button class="quiz-opt">Logged features are more accurate.</button>
+      <button class="quiz-opt">It removes the need for a feature store.</button>
+      <button class="quiz-opt">It makes features fresher.</button>
+    </div>
+    <div class="quiz-why">The cost is that new features need time to accumulate logs before they can be trained on.</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Sculley et al. <a href="https://papers.nips.cc/paper/5656-hidden-technical-debt-in-machine-learning-systems" target="_blank" rel="noopener">Hidden Technical Debt in Machine Learning Systems</a>. NeurIPS 2015.</li>
+    <li>Google. <a href="https://developers.google.com/machine-learning/guides/rules-of-ml" target="_blank" rel="noopener">Rules of Machine Learning</a>, rules 29–37 on training/serving skew.</li>
+    <li>Breck et al. <a href="https://research.google/pubs/the-ml-test-score-a-rubric-for-ml-production-readiness-and-technical-debt-reduction/" target="_blank" rel="noopener">The ML Test Score: A Rubric for ML Production Readiness</a>. IEEE Big Data 2017.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

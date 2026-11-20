@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A design template</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m9-1">
+<article class="page">
+<h1>A design template</h1>
+<p class="lede">"Design recommendations for X" is open-ended on purpose. The candidates who do well don't know more models. They move through the problem in a fixed order, put numbers on everything, and name the cost of every choice. This lesson is that order, as nine boards in about fifty minutes.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>a nine-board structure that works for any recommendation product;</li>
+    <li>the time budget, and what to cut when you run late;</li>
+    <li>the habits that distinguish strong answers.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>The nine boards</h2>
+<table>
+  <thead><tr><th>Min</th><th>Board</th><th>What goes on it</th><th>Course module</th></tr></thead>
+  <tbody>
+    <tr><td>0–4</td><td>1. Requirements</td><td>clarifying questions, goal vs functional vs non-functional, scale numbers</td><td>M0.1</td></tr>
+    <tr><td>4–7</td><td>2. Metrics and ML task</td><td>online primary + guardrails, offline metrics, the score formula</td><td>M0.3, M0.4, M4.4</td></tr>
+    <tr><td>7–12</td><td>3. Data and labels</td><td>sources, label definitions, negatives, delays, temporal split</td><td>M0.2</td></tr>
+    <tr><td>12–16</td><td>4. Features</td><td>batch / streaming / request tiers, user×item counters, feature store</td><td>M3.2, M7.3</td></tr>
+    <tr><td>16–19</td><td>5. Architecture</td><td>online and offline lanes, the funnel with numbers</td><td>M0.1</td></tr>
+    <tr><td>19–25</td><td>6. Retrieval</td><td>a table of retrieval sources and what each provides; ANN sizing</td><td>M1, M2, M5, M7.1</td></tr>
+    <tr><td>25–31</td><td>7. Ranking and reranking</td><td>multi-task ranker, heads, combination, list-level rules</td><td>M3, M4, M8.1</td></tr>
+    <tr><td>31–37</td><td>8. Training and evaluation</td><td>cadence, offline evaluation by segment, launch sequence</td><td>M0.3, M0.4</td></tr>
+    <tr><td>37–43</td><td>9. Serving and monitoring</td><td>latency budget, capacity, monitoring, fallbacks</td><td>M7</td></tr>
+    <tr><td>43–50</td><td>Follow-ups</td><td>product-specific deep dives, spoken only</td><td>M8, M9.2</td></tr>
+  </tbody>
+</table>
+<p>If you're running late, cut in this order: say the retrieval-sources table instead of writing it, say the latency breakdown instead of writing it, and merge boards 1 and 2. <strong>Never cut</strong> data (3), features (4), training and evaluation (8), or monitoring (9). That is where interviewers find out whether you have shipped anything.</p>
+
+<h2>What each board must contain</h2>
+<h3>1. Requirements</h3>
+<p>Ask four to six clarifying questions, <em>each with a default</em>: "Is the catalog around 100M items? If not, I'll assume that." Separate the <strong>goal</strong> (why, e.g. long-term retention), the <strong>functional</strong> requirements (what the system does), and the <strong>non-functional</strong> ones (scale, latency and freshness, with numbers). Turn daily users into requests per second: users × requests per user ÷ 86,400, ×2–3 for the peak.</p>
+
+<h3>2. Metrics and the ML task</h3>
+<p>One online primary metric, a few guardrails, and the offline proxies for each stage: Recall@K for retrieval, GAUC or log loss per head for ranking. Write the score formula explicitly, e.g. \(w_1 \cdot P(\text{full play}) + w_2 \cdot P(\text{save}) - w_3 \cdot P(\text{skip})\), and say how the weights are chosen.</p>
+
+<h3>3. Data and labels</h3>
+<p>Define each label exactly (what counts as a play, how long you wait for a purchase), say what the negatives are, how the data is biased by the current system, and how you split it in time.</p>
+
+<h3>4. Features</h3>
+<p>List features by tier, batch, streaming and request, and name the strongest group (usually user×item and user×category counters). State the skew defence: one definition, point-in-time joins, logging served features.</p>
+
+<h3>5. Architecture</h3>
+<p>Draw the two lanes: online (request, retrieval, filtering, ranking, reranking, response) and offline (logs, training, registry, index build, batch features). The feature store, ANN index and model registry link them. Put numbers on each funnel stage.</p>
+
+<h3>6. Retrieval</h3>
+<p>A table of sources and what each contributes: two-tower for long-term taste, a sequence model for current intent, item-to-item for "because you liked", the social graph, trending, fresh content for cold start. Size the index: items × dim × bytes, and whether you need PQ.</p>
+
+<h3>7. Ranking and reranking</h3>
+<p>A multi-task ranker with one head per engagement type, how the heads are combined, which interaction layers (DCN-v2 or target attention), then list-level rules: diversity, spacing, quotas, business constraints.</p>
+
+<h3>8. Training and evaluation</h3>
+<p>Retraining cadence per component, offline evaluation broken down by segment (new users, new items, heavy users), and the launch sequence: shadow, canary, A/B for at least two weeks, ramp-up, long-term holdout.</p>
+
+<h3>9. Serving and monitoring</h3>
+<p>A latency budget per stage, capacity (requests per second × candidates = scores per second), caching and prefetching, and monitoring on three axes: model (calibration, score distribution), data (feature drift, null rates), business (the primary metric and guardrails). Add a fallback for every component and a versioned rollback.</p>
+
+<h2>Habits of strong answers</h2>
+<ul>
+  <li><strong>Never stop at "it depends".</strong> Say: "It depends on X. Given Y, I'd choose Z, and the cost is W."</li>
+  <li><strong>Use numbers</strong>: requests per second, candidates per stage, index size, latency per stage.</li>
+  <li><strong>Name the cost</strong> of each decision: memory, latency, freshness, bias, engineering time.</li>
+  <li><strong>Describe roles, not brands</strong>: "an event stream (e.g. Kafka)", not just "Kafka".</li>
+  <li><strong>Check in after each board</strong>: "Does this depth work, or should I go deeper anywhere?"</li>
+  <li><strong>Quote evidence</strong> when you have it. "In my experiments, models trained on full plays ranked likes below random" is worth more than any paper citation.</li>
+</ul>
+
+<h2>Six questions that reveal the domain</h2>
+<p>Before board 1, these questions tell you what's special about the product, which is what the interviewer wants you to find:</p>
+<ol>
+  <li>What is "value", and for whom: users, creators, sellers, advertisers?</li>
+  <li>What is the label, and how delayed is it?</li>
+  <li>How big is the catalog, and how fast does it change?</li>
+  <li>Who is on the other side, and do they have to agree?</li>
+  <li>What does a request look like: a page, one item at a time, a query, a batch?</li>
+  <li>Special constraints: geography, licensing, privacy, fairness, money?</li>
+</ol>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Learn the nine boards until the order is automatic. The time then goes to the parts that are specific to the product, which the next lesson covers domain by domain.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Two questions.</p>
+  <div class="quiz-q" data-answer="2">
+    <p>You are 30 minutes in and have just finished retrieval. What should you cut?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Training and evaluation.</button>
+      <button class="quiz-opt">Monitoring.</button>
+      <button class="quiz-opt">Write less: say the latency breakdown and merge small items, but still cover ranking, evaluation and monitoring.</button>
+      <button class="quiz-opt">Ranking, since retrieval is done.</button>
+    </div>
+    <div class="quiz-why">Evaluation and monitoring are where production experience shows. Cut writing, not substance.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>The product has 50M daily users, each making about 10 feed requests a day. Roughly what is the peak RPS?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">About 6K average, so roughly 12–18K at peak.</button>
+      <button class="quiz-opt">About 500.</button>
+      <button class="quiz-opt">About 500K.</button>
+      <button class="quiz-opt">About 50M.</button>
+    </div>
+    <div class="quiz-why">500M requests ÷ 86,400 s ≈ 5.8K per second, ×2–3 at peak.</div>
+  </div>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

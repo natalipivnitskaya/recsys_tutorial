@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Online experiments</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m0-4">
+<article class="page">
+<h1>Online experiments</h1>
+<p class="lede">Offline metrics decide which models deserve a test. The A/B test decides which one ships. Recommenders make online experiments harder than usual: effects are small, users adapt, and when users share supply, the test groups leak into each other.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>the A/B test from hypothesis to decision, and how to size it;</li>
+    <li>the traps specific to recommenders: novelty, interference, long-term effects;</li>
+    <li>faster and more sensitive alternatives: variance reduction and interleaving.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>The basic test</h2>
+<p>Randomly split users into control (current model) and treatment (new model), usually by hashing the user id so each user stays in one group. Pick one <strong>primary metric</strong> in advance (for example listening time per user, or 7-day retention), plus <strong>guardrails</strong> that must not get worse (latency, skip rate, crash rate, revenue). After a fixed duration, test whether the difference in the primary metric is larger than chance would produce.</p>
+<p>Two error rates frame the design. \(\alpha\), the false-positive rate, is the chance of shipping a change that does nothing, typically 5%. <strong>Power</strong> \(1-\beta\) is the chance of detecting a real effect of a given size, typically 80%. For a conversion-style metric with baseline \(p\) and absolute lift \(\delta\), the users needed per arm are approximately</p>
+$$n \approx \frac{\left(z_{1-\alpha/2} + z_{1-\beta}\right)^2 \cdot 2\,\bar p\,(1-\bar p)}{\delta^2}$$
+
+<div data-widget="sampleSize"></div>
+
+<p>The \(\delta^2\) in the denominator dominates everything. Mature recommenders improve by fractions of a percent, so the tests need millions of users. Halving the detectable lift quadruples the sample, which is why big platforms run hundreds of experiments in parallel on layered traffic splits.</p>
+
+<div class="callout catch">
+  <div class="callout-title">The catch</div>
+  <p><strong>Don't peek.</strong> Checking the p-value every day and stopping when it dips below 0.05 inflates the false-positive rate far above 5%. Either fix the duration in advance or use a sequential testing method designed for continuous monitoring.</p>
+</div>
+
+<h2>Traps specific to recommenders</h2>
+<ul>
+  <li><strong>Novelty and primacy effects.</strong> Users click on anything that looks different for the first few days (novelty), or dislike change at first (primacy). Run at least one or two full weeks to cover weekly cycles, and check whether the effect decays over time.</li>
+  <li><strong>Interference.</strong> The test assumes groups don't affect each other. In marketplaces they do: if treatment sends more buyers to a seller, control buyers see less stock. In ads, both arms spend from the same budgets. Food delivery shares couriers. Fixes include randomising by market or time slot (switchback tests), or splitting supply as well as demand.</li>
+  <li><strong>Short-term versus long-term.</strong> Clickbait wins a two-week test and loses users over months. Keep a <strong>long-term holdout</strong>, a small share of users who don't get new launches for a quarter, to measure the cumulative effect of everything shipped.</li>
+  <li><strong>Feedback loops.</strong> Each arm generates its own training data. A model that wins with today's logs may look different once it has trained on its own exposure (Module 8).</li>
+</ul>
+
+<h2>More sensitive tests</h2>
+<h3>Variance reduction (CUPED)</h3>
+<p>Much of the variance in a metric comes from differences between users that existed before the test: heavy users stay heavy. CUPED subtracts the part of each user's metric that a pre-experiment covariate predicts:</p>
+$$Y' = Y - \theta\,(X - \bar X), \qquad \theta = \frac{\operatorname{cov}(X, Y)}{\operatorname{var}(X)}$$
+<p>Here \(X\) is the same metric in the weeks before the test. The estimate of the effect stays unbiased, and its variance shrinks by a factor of \(1 - \rho^2\), where \(\rho\) is the correlation between pre- and in-test behaviour. For engagement metrics, that often cuts the required sample by half or more.</p>
+
+<h3>Interleaving</h3>
+<p>To compare two rankers, merge their lists into one (for example by team-draft: the rankers take turns picking their next-best item) and show it to the same user. Clicks are credited to the ranker that contributed the item. Each user compares both rankers directly, so interleaving needs one to two orders of magnitude less traffic than an A/B test to find which ranker is better. Netflix and search engines use it as a fast first filter before a full A/B test. It tells you which ranker users prefer, not the effect on business metrics.</p>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Fix the primary metric, guardrails, sample size and duration before you start. Run at least two full weekly cycles, watch for novelty decay and interference, use CUPED for sensitivity, and use interleaving to screen rankers quickly. Keep a long-term holdout to see what all the small wins add up to.</p>
+</div>
+
+<div class="callout interview">
+  <div class="callout-title">In the interview</div>
+  <p>The launch sequence interviewers expect is shadow mode (log predictions, show nothing), then canary (1% of traffic, watching for errors and latency), then an A/B test of at least two weeks, then ramp-up, with a long-term holdout behind it. Name the interference risk for the specific product.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions.</p>
+  <div class="quiz-q" data-answer="1">
+    <p>You want to detect a lift half as large as last time. Roughly how many more users do you need?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">2×</button>
+      <button class="quiz-opt">4×</button>
+      <button class="quiz-opt">√2×</button>
+      <button class="quiz-opt">The same number, but for longer.</button>
+    </div>
+    <div class="quiz-why">The sample size scales with \(1/\delta^2\).</div>
+  </div>
+  <div class="quiz-q" data-answer="3">
+    <p>A new marketplace ranker wins +3% purchases in a user-split A/B test. Why might the real effect be smaller?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">The test was too long.</button>
+      <button class="quiz-opt">CUPED biases results upward.</button>
+      <button class="quiz-opt">Purchases are a delayed metric.</button>
+      <button class="quiz-opt">Interference: treatment may win by taking limited stock from control buyers. Once everyone has the new ranker, that advantage disappears.</button>
+    </div>
+    <div class="quiz-why">Shared supply breaks the independence between arms. Market-level or switchback designs measure the real effect.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>What does CUPED use to reduce variance?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Each user's pre-experiment value of a correlated metric, to remove differences between users that existed before the test.</button>
+      <button class="quiz-opt">Excluding outlier users.</button>
+      <button class="quiz-opt">Stopping the test as soon as it is significant.</button>
+      <button class="quiz-opt">Interleaving the two rankers.</button>
+    </div>
+    <div class="quiz-why">It is a regression adjustment, unbiased because the covariate was measured before treatment.</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Kohavi, Tang, Xu. <a href="https://experimentguide.com/" target="_blank" rel="noopener">Trustworthy Online Controlled Experiments</a>. Cambridge University Press, 2020.</li>
+    <li>Deng, Xu, Kohavi, Walker. <a href="https://exp-platform.com/Documents/2013-02-CUPED-ImprovingSensitivityOfControlledExperiments.pdf" target="_blank" rel="noopener">Improving the Sensitivity of Online Controlled Experiments by Utilizing Pre-Experiment Data (CUPED)</a>. WSDM 2013.</li>
+    <li>Chapelle, Joachims, Radlinski, Yue. <a href="https://dl.acm.org/doi/10.1145/2094072.2094078" target="_blank" rel="noopener">Large-Scale Validation and Analysis of Interleaved Search Evaluation</a>. TOIS 2012.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

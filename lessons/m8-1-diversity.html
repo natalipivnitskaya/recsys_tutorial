@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diversity and reranking</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m8-1">
+<article class="page">
+<h1>Diversity and reranking</h1>
+<p class="lede">The ranker scores items one at a time, so it happily fills the top ten with near-duplicates: five tracks by the same artist, three versions of the same news story. Reranking is the stage that looks at the list as a whole.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>why per-item scoring produces redundant lists;</li>
+    <li>greedy MMR and determinantal point processes for relevance-aware diversity;</li>
+    <li>business rules and constraints, and how to measure what reranking does.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>Why lists need their own stage</h2>
+<p>If a user loves one artist, every track by that artist scores high, and the top ten collapses onto one taste. Each item is individually a good guess, but as a list it is poor. It offers one bet instead of several, wears out the user's interest, and starves everything else of exposure. The value of an item in a list depends on what's already above it. That is a property of the <em>set</em>, which no pointwise ranker can see.</p>
+
+<h2>MMR: greedy relevance minus redundancy</h2>
+<p>Maximal Marginal Relevance (Carbonell and Goldstein, 1998) builds the list one slot at a time. At each step it picks the candidate that maximises</p>
+$$\lambda \cdot \text{rel}(i) \;-\; (1 - \lambda) \cdot \max_{j \in S} \text{sim}(i, j)$$
+<p>where \(S\) is the set already chosen. \(\lambda = 1\) is pure relevance. Lower \(\lambda\) penalises items similar to anything above them.</p>
+
+<div data-widget="mmr"></div>
+
+<p>At \(\lambda = 1\) the slate takes the top-relevance items, mostly from one genre. Lower it a little and other genres enter at a small relevance cost. The first few steps buy a lot of diversity cheaply, and that is usually where the right setting is. At \(\lambda = 0\), relevance stops mattering.</p>
+
+<h2>DPPs: diversity as volume</h2>
+<p>A determinantal point process scores a whole set by the determinant of a kernel matrix \(L_S\), with \(L_{ij} = q_i\, \text{sim}(i,j)\, q_j\), where \(q\) is item quality. The determinant is the squared volume spanned by the items' vectors, which is large when items are both high-quality and pointing in different directions. Greedy MAP inference makes DPPs fast enough for production. YouTube deployed DPP-based diversification for its home feed (Wilhelm et al., 2018).</p>
+
+<h2>Rules and constraints</h2>
+<p>Most production reranking is still a set of explicit constraints, applied greedily:</p>
+<ul>
+  <li><strong>Spacing</strong>: at most one track per artist in any window of three, no two videos from the same creator in a row.</li>
+  <li><strong>Quotas</strong>: e.g. 30% new releases in radio, at least two categories per page, ad slots at fixed positions.</li>
+  <li><strong>Filters</strong>: already consumed, unavailable in the region, blocked by the user, below an integrity threshold.</li>
+  <li><strong>Sequencing</strong>: for playlists and radio, smooth transitions in tempo and energy, which matter as much as relevance for skips.</li>
+</ul>
+
+<div class="callout catch">
+  <div class="callout-title">The catch</div>
+  <p>Offline accuracy metrics usually <em>drop</em> when you diversify, because diversification replaces items the ranker scored highest. The benefit shows up online and over time: lower fatigue, more sessions, a healthier catalog. Judge reranking by A/B tests on long-term engagement, not by offline nDCG.</p>
+</div>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>The music logs show why diversity is a product setting rather than a fixed value: re-listening is normal and artist loyalty is strong. "Favourite artists" alone reached Recall@100 0.064, twice TopPop. A list that never repeats an artist would throw that signal away. Music products usually tune a familiar-versus-new ratio per surface instead, for example mostly familiar in radio and all new in a discovery playlist.</p>
+</div>
+
+<h2>Measuring it</h2>
+<ul>
+  <li><strong>Intra-list diversity</strong>: average pairwise distance between items in a list.</li>
+  <li><strong>Coverage</strong>: categories or artists per list. Across users, the share of the catalog recommended (lesson 0.3).</li>
+  <li><strong>Concentration</strong>: the share of impressions going to the top 1% of items or creators. A guardrail for the whole platform.</li>
+</ul>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Add a reranking stage that sees the whole list. Start with spacing rules and a greedy MMR penalty, tune \(\lambda\) by online tests, and track diversity and concentration as guardrails alongside engagement.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Two questions.</p>
+  <div class="quiz-q" data-answer="1">
+    <p>Why can't the ranker produce a diverse list on its own?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">It doesn't use item features.</button>
+      <button class="quiz-opt">It scores each item independently, so it can't see that an item is redundant with the ones above it.</button>
+      <button class="quiz-opt">It is trained with BCE.</button>
+      <button class="quiz-opt">It only sees popular items.</button>
+    </div>
+    <div class="quiz-why">Redundancy is a property of the set. Reranking adds the set-level view.</div>
+  </div>
+  <div class="quiz-q" data-answer="3">
+    <p>After adding MMR, offline nDCG drops 3%. Should you abandon it?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Yes; nDCG is the main metric.</button>
+      <button class="quiz-opt">Yes, unless coverage doubles.</button>
+      <button class="quiz-opt">No, set λ to 0.</button>
+      <button class="quiz-opt">Not on this evidence. Offline accuracy is expected to drop. Test online on engagement and long-term metrics, which is where diversity's value appears.</button>
+    </div>
+    <div class="quiz-why">Offline metrics reward predicting the logged clicks, which came from a less diverse system.</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Carbonell, Goldstein. <a href="https://dl.acm.org/doi/10.1145/290941.291025" target="_blank" rel="noopener">The Use of MMR, Diversity-Based Reranking for Reordering Documents and Producing Summaries</a>. SIGIR 1998.</li>
+    <li>Wilhelm et al. <a href="https://dl.acm.org/doi/10.1145/3269206.3272018" target="_blank" rel="noopener">Practical Diversified Recommendations on YouTube with Determinantal Point Processes</a>. CIKM 2018.</li>
+    <li>Chen, Zhang, Zhou. <a href="https://arxiv.org/abs/1709.05135" target="_blank" rel="noopener">Fast Greedy MAP Inference for Determinantal Point Process to Improve Recommendation Diversity</a>. NeurIPS 2018.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

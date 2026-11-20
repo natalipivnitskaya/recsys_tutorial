@@ -1561,4 +1561,374 @@ window.Widgets = window.Widgets || {};
     width.input.addEventListener("input", render);
     render();
   };
+
+  /* ======================================================================
+   * M0.4 A/B test sample size and duration
+   * ==================================================================== */
+  W.sampleSize = node => {
+    const body = frame(node, "Calculate", "How long must the A/B test run?");
+    let alpha = 0.05, power = 0.8;
+    const controls = document.createElement("div");
+    controls.className = "w-controls";
+    const base = slider("Baseline rate (e.g. CTR)", { min: -2.3, max: -0.3, step: 0.05, value: -1.3, fmt: v => `${+(100 * 10 ** v).toPrecision(2)}%` });
+    const mde = slider("Smallest relative lift to detect", { min: 0.5, max: 20, step: 0.5, value: 2, fmt: v => `${v}%` });
+    const traffic = slider("Users per arm per day", { min: 3, max: 7, step: 0.1, value: 5, fmt: v => fmtInt(10 ** v) });
+    controls.append(base.wrap, mde.wrap, traffic.wrap,
+      seg([["0.05", "α = 0.05"], ["0.01", "α = 0.01"]], "0.05", k => { alpha = Number(k); render(); }),
+      seg([["0.8", "power 80%"], ["0.9", "power 90%"]], "0.8", k => { power = Number(k); render(); }));
+    const W_ = 640, H = 220, L = 60, R = 16, T = 12, B = 40;
+    const chart = svg("svg", { viewBox: `0 0 ${W_} ${H}`, class: "w-svg", role: "img", "aria-label": "Users per arm needed against the minimum detectable lift" });
+    const r = readout([["n", "users per arm"], ["days", "test duration"], ["abs", "absolute lift detected"]]);
+    const note = document.createElement("p");
+    note.className = "widget-note";
+    note.textContent = "Two-sided test of two proportions, normal approximation. The curve shows how the sample size grows as the lift you want to detect shrinks: halve the lift and you need four times the users.";
+    body.append(controls, chart, r.box, note);
+    const Z = { 0.05: 1.96, 0.01: 2.576, 0.8: 0.8416, 0.9: 1.2816 };
+
+    const need = (p, rel) => {
+      const d = p * rel, pbar = p * (1 + rel / 2);
+      return ((Z[alpha] + Z[power]) ** 2 * 2 * pbar * (1 - pbar)) / (d * d);
+    };
+    function render() {
+      const p = 10 ** base.value, rel = mde.value / 100;
+      const n = need(p, rel), days = n / 10 ** traffic.value;
+      r.set("n", fmtInt(n));
+      r.set("days", days < 1 ? "< 1 day" : days > 365 ? `${(days / 365).toFixed(1)} years` : `${Math.ceil(days)} days`);
+      r.set("abs", `${+(100 * p * rel).toPrecision(2)} pp`);
+      chart.innerHTML = "";
+      const lo = 2, hi = 10;
+      const x = m => L + ((W_ - L - R) * (m - 0.5)) / 19.5;
+      const y = v => T + ((H - T - B) * (hi - Math.log10(Math.max(v, 10 ** lo)))) / (hi - lo);
+      for (let e = lo; e <= hi; e += 2) {
+        svg("line", { x1: L, x2: W_ - R, y1: y(10 ** e), y2: y(10 ** e), class: "grid" }, chart);
+        const t = svg("text", { x: L - 8, y: y(10 ** e) + 4, "font-size": 11, "text-anchor": "end" }, chart);
+        t.textContent = fmtInt(10 ** e);
+      }
+      for (const m of [1, 5, 10, 15, 20]) {
+        const t = svg("text", { x: x(m), y: H - B + 18, "font-size": 11, "text-anchor": "middle" }, chart);
+        t.textContent = `${m}%`;
+      }
+      const xl = svg("text", { x: (W_ + L) / 2, y: H - 6, "font-size": 12, "text-anchor": "middle" }, chart);
+      xl.textContent = "relative lift to detect";
+      const pts = Array.from({ length: 80 }, (_, k) => 0.5 + (19.5 * k) / 79).map(m => `${x(m)},${y(need(p, m / 100))}`);
+      svg("polyline", { points: pts.join(" "), fill: "none", stroke: "var(--s1)", "stroke-width": 2 }, chart);
+      svg("circle", { cx: x(mde.value), cy: y(n), r: 6, fill: "var(--s2)", stroke: "var(--bg-raised)", "stroke-width": 2 }, chart);
+    }
+    for (const s of [base, mde, traffic]) s.input.addEventListener("input", render);
+    render();
+  };
+
+  /* ======================================================================
+   * M7.1 IVF approximate nearest neighbour search
+   * ==================================================================== */
+  W.annIvf = node => {
+    const body = frame(node, "Click", "IVF: search only the nearest cells");
+    const controls = document.createElement("div");
+    controls.className = "w-controls";
+    const nprobe = slider("Cells probed (nprobe)", { min: 1, max: 16, step: 1, value: 2 });
+    controls.append(nprobe.wrap);
+    const S = 260;
+    const chart = svg("svg", { viewBox: `${-S} ${-S} ${2 * S} ${2 * S}`, class: "w-svg", role: "img", "aria-label": "Items, cell centroids and the query", style: "max-width:460px;margin:0 auto;cursor:crosshair" });
+    const r = readout([["recall", "recall@10 vs exact search"], ["scan", "items scanned"]]);
+    const note = document.createElement("p");
+    note.className = "widget-note";
+    note.innerHTML = "Click anywhere to move the query (black). Items are grouped into 16 cells by k-means (crosses are the cell centroids). The search scans only the items in the <i>nprobe</i> cells whose centroids are nearest to the query. Orange: true top-10 found. Red ring: true top-10 missed because its cell wasn't probed.";
+    body.append(controls, chart, r.box, note);
+
+    const rnd = mulberry32(17);
+    const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
+    const hubs = Array.from({ length: 9 }, () => [(rnd() - 0.5) * 380, (rnd() - 0.5) * 380]);
+    const pts = Array.from({ length: 700 }, (_, i) => { const h = hubs[i % hubs.length]; return [h[0] + 55 * gauss(), h[1] + 55 * gauss()]; });
+    const C = 16;
+    let cent = pts.slice(0, C).map(p => p.slice()), assign = [];
+    for (let it = 0; it < 20; it++) {
+      assign = pts.map(p => { let b = 0, bd = Infinity; cent.forEach((c, j) => { const d = (p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2; if (d < bd) { bd = d; b = j; } }); return b; });
+      cent = cent.map((c, j) => { const m = pts.filter((_, i) => assign[i] === j); return m.length ? [m.reduce((s, p) => s + p[0], 0) / m.length, m.reduce((s, p) => s + p[1], 0) / m.length] : c; });
+    }
+    let q = [30, -20];
+    const d2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2;
+
+    function render() {
+      const exact = [...pts.keys()].sort((a, b) => d2(pts[a], q) - d2(pts[b], q)).slice(0, 10);
+      const cells = [...cent.keys()].sort((a, b) => d2(cent[a], q) - d2(cent[b], q)).slice(0, nprobe.value);
+      const cellSet = new Set(cells);
+      const scanned = [...pts.keys()].filter(i => cellSet.has(assign[i]));
+      const found = new Set(scanned.sort((a, b) => d2(pts[a], q) - d2(pts[b], q)).slice(0, 10));
+      const truth = new Set(exact);
+      chart.innerHTML = "";
+      pts.forEach((p, i) => {
+        const inScan = cellSet.has(assign[i]);
+        const isFound = found.has(i) && truth.has(i), missed = truth.has(i) && !found.has(i);
+        svg("circle", {
+          cx: p[0], cy: p[1], r: isFound || missed ? 6 : 3.5,
+          fill: isFound ? "var(--s2)" : inScan ? "var(--s1)" : "var(--ink-3)", "fill-opacity": isFound ? 1 : inScan ? 0.65 : 0.25,
+          stroke: missed ? "var(--bad)" : "none", "stroke-width": 2.5,
+        }, chart);
+      });
+      cent.forEach(c => svg("path", { d: `M${c[0] - 6},${c[1]}H${c[0] + 6}M${c[0]},${c[1] - 6}V${c[1] + 6}`, stroke: "var(--ink-2)", "stroke-width": 2 }, chart));
+      svg("circle", { cx: q[0], cy: q[1], r: 8, fill: "var(--ink)", stroke: "var(--bg-raised)", "stroke-width": 3 }, chart);
+      r.set("recall", `${exact.filter(i => found.has(i)).length} / 10`);
+      r.set("scan", `${scanned.length} of ${pts.length} (${Math.round((100 * scanned.length) / pts.length)}%)`);
+    }
+    chart.addEventListener("click", e => {
+      const pt = chart.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+      const p = pt.matrixTransform(chart.getScreenCTM().inverse());
+      q = [p.x, p.y]; render();
+    });
+    nprobe.input.addEventListener("input", render);
+    render();
+  };
+
+  /* ======================================================================
+   * M7.2 Embedding table memory planner
+   * ==================================================================== */
+  W.memoryPlanner = node => {
+    const body = frame(node, "Calculate", "How big is the embedding table?");
+    let bytes = 4, optSlots = 2;
+    const controls = document.createElement("div");
+    controls.className = "w-controls";
+    const rows = slider("Rows (ids)", { min: 5, max: 10, step: 0.1, value: 8, fmt: v => fmtInt(10 ** v) });
+    const dim = slider("Embedding dim", { min: 4, max: 8, step: 1, value: 6, fmt: v => 2 ** v });
+    controls.append(rows.wrap, dim.wrap,
+      seg([["4", "serve fp32"], ["2", "fp16"], ["1", "int8"]], "4", k => { bytes = Number(k); render(); }),
+      seg([["0", "SGD"], ["1", "Adagrad"], ["2", "Adam"]], "2", k => { optSlots = Number(k); render(); }));
+    const r = readout([["serve", "serving table"], ["train", "training (fp32 + optimizer state)"], ["gpus", "80 GB GPUs just to hold it in training"]]);
+    const note = document.createElement("p");
+    note.className = "widget-note";
+    note.textContent = "Training keeps fp32 weights plus optimizer state per parameter: Adagrad one accumulator, Adam two moments. Gradients are sparse (only rows in the batch) and ignored here. Activations, other features and the dense network are extra.";
+    body.append(controls, r.box, note);
+    function render() {
+      const p = 10 ** rows.value * 2 ** dim.value;
+      r.set("serve", fmtBytes(p * bytes));
+      const train = p * 4 * (1 + optSlots);
+      r.set("train", fmtBytes(train));
+      r.set("gpus", `${Math.max(1, Math.ceil(train / 80e9))}`);
+    }
+    for (const s of [rows, dim]) s.input.addEventListener("input", render);
+    render();
+  };
+
+  /* ======================================================================
+   * M8.1 Maximal marginal relevance reranking
+   * ==================================================================== */
+  W.mmr = node => {
+    const body = frame(node, "Slide", "Reranking a slate with MMR");
+    const controls = document.createElement("div");
+    controls.className = "w-controls";
+    const lam = slider("λ: relevance (1) ↔ diversity (0)", { min: 0, max: 1, step: 0.05, value: 1, fmt: v => v.toFixed(2) });
+    controls.append(lam.wrap);
+    const S = 240;
+    const chart = svg("svg", { viewBox: `${-S} ${-S} ${2 * S} ${2 * S}`, class: "w-svg", role: "img", "aria-label": "Candidates in a style space with the selected slate numbered", style: "max-width:440px;margin:0 auto" });
+    const legend = document.createElement("div");
+    legend.className = "widget-note";
+    legend.innerHTML = "Colour = genre cluster, size = relevance score. Numbers show the slate order (8 slots).";
+    const r = readout([["rel", "slate relevance vs top-8"], ["genres", "genres in slate"], ["spread", "mean pairwise distance"]]);
+    body.append(controls, chart, legend, r.box);
+
+    const rnd = mulberry32(8);
+    const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
+    const hubs = [[-110, -90, 1.0], [120, -80, 0.7], [100, 120, 0.55], [-120, 110, 0.5]];
+    const colors = ["var(--s1)", "var(--s2)", "var(--s3)", "var(--s4)"];
+    const items = Array.from({ length: 32 }, (_, i) => {
+      const g = i % 4, h = hubs[g];
+      return { x: h[0] + 40 * gauss(), y: h[1] + 40 * gauss(), g, rel: Math.max(0.05, h[2] * (0.55 + 0.45 * rnd())) };
+    });
+    const sim = (a, b) => Math.exp(-((a.x - b.x) ** 2 + (a.y - b.y) ** 2) / (2 * 90 ** 2));
+
+    function render() {
+      const l = lam.value, chosen = [];
+      while (chosen.length < 8) {
+        let best = -1, bs = -Infinity;
+        items.forEach((it, i) => {
+          if (chosen.includes(i)) return;
+          const red = chosen.length ? Math.max(...chosen.map(j => sim(it, items[j]))) : 0;
+          const s = l * it.rel - (1 - l) * red;
+          if (s > bs) { bs = s; best = i; }
+        });
+        chosen.push(best);
+      }
+      chart.innerHTML = "";
+      items.forEach((it, i) => {
+        const k = chosen.indexOf(i);
+        svg("circle", { cx: it.x, cy: it.y, r: 5 + 12 * it.rel, fill: colors[it.g], "fill-opacity": k >= 0 ? 1 : 0.3, stroke: k >= 0 ? "var(--ink)" : "none", "stroke-width": 2 }, chart);
+        if (k >= 0) {
+          const t = svg("text", { x: it.x, y: it.y + 4, "font-size": 12, "text-anchor": "middle", "font-weight": 700, style: "fill:var(--bg-raised);pointer-events:none" }, chart);
+          t.textContent = k + 1;
+        }
+      });
+      const topRel = [...items].sort((a, b) => b.rel - a.rel).slice(0, 8).reduce((s, it) => s + it.rel, 0);
+      const rel = chosen.reduce((s, i) => s + items[i].rel, 0);
+      let dist = 0, pairs = 0;
+      for (let a = 0; a < 8; a++) for (let b = a + 1; b < 8; b++) { dist += Math.hypot(items[chosen[a]].x - items[chosen[b]].x, items[chosen[a]].y - items[chosen[b]].y); pairs++; }
+      r.set("rel", `${Math.round((100 * rel) / topRel)}%`);
+      r.set("genres", `${new Set(chosen.map(i => items[i].g)).size} of 4`);
+      r.set("spread", Math.round(dist / pairs));
+    }
+    lam.input.addEventListener("input", render);
+    render();
+  };
+
+  /* ======================================================================
+   * M8.2 Bandits: greedy vs epsilon-greedy vs Thompson sampling
+   * ==================================================================== */
+  W.bandit = node => {
+    const body = frame(node, "Simulate", "Exploration: three policies, six items");
+    let seed = 1;
+    const controls = document.createElement("div");
+    controls.className = "w-controls";
+    const eps = slider("ε for ε-greedy", { min: 0.01, max: 0.3, step: 0.01, value: 0.1, fmt: v => v.toFixed(2) });
+    const again = document.createElement("button");
+    again.className = "btn";
+    again.textContent = "Run again";
+    again.addEventListener("click", () => { seed += 1; render(); });
+    controls.append(eps.wrap, again);
+    const W_ = 640, H = 240, L = 50, R = 110, T = 12, B = 40;
+    const chart = svg("svg", { viewBox: `0 0 ${W_} ${H}`, class: "w-svg", role: "img", "aria-label": "Cumulative regret over time for three policies" });
+    const legend = document.createElement("div");
+    legend.className = "widget-note";
+    legend.innerHTML = `<span style="color:var(--s2)">━</span> greedy &nbsp; <span style="color:var(--s4)">━</span> ε-greedy &nbsp; <span style="color:var(--s1)">━</span> Thompson sampling. Lower is better. Averaged over 30 runs.`;
+    const r = readout([["g", "greedy: shows the best item"], ["e", "ε-greedy: shows the best item"], ["t", "Thompson: shows the best item"]]);
+    body.append(controls, chart, legend, r.box);
+
+    const P = [0.04, 0.05, 0.03, 0.06, 0.045, 0.09];   // item 6 is best but unknown at the start
+    const T_ = 4000, RUNS = 30, best = Math.max(...P);
+    function betaSample(a, b, rng) {
+      const gam = k => { let x = 0; for (let i = 0; i < k; i++) x -= Math.log(rng() + 1e-12); return x; };
+      // Integer shape parameters: a Gamma(k) is a sum of k exponentials. Fall back to the mean for large counts.
+      if (a + b > 400) { const m = a / (a + b), sd = Math.sqrt((m * (1 - m)) / (a + b + 1)); return m + sd * Math.sqrt(-2 * Math.log(rng() + 1e-12)) * Math.cos(2 * Math.PI * rng()); }
+      const x = gam(a), y = gam(b); return x / (x + y);
+    }
+    function simulate(policy, rng) {
+      const n = new Array(P.length).fill(0), s = new Array(P.length).fill(0);
+      const regret = new Float64Array(T_);
+      let cum = 0, bestPulls = 0;
+      for (let t = 0; t < T_; t++) {
+        let a;
+        if (t < P.length) a = t;
+        else if (policy === "thompson") { let bv = -1; for (let i = 0; i < P.length; i++) { const v = betaSample(1 + s[i], 1 + n[i] - s[i], rng); if (v > bv) { bv = v; a = i; } } }
+        else if (policy === "eps" && rng() < eps.value) a = Math.floor(rng() * P.length);
+        else { let bv = -1; for (let i = 0; i < P.length; i++) { const v = s[i] / n[i]; if (v > bv) { bv = v; a = i; } } }
+        n[a]++; if (rng() < P[a]) s[a]++;
+        cum += best - P[a]; regret[t] = cum;
+        if (P[a] === best) bestPulls++;
+      }
+      return { regret, share: bestPulls / T_ };
+    }
+    function render() {
+      const out = {};
+      for (const pol of ["greedy", "eps", "thompson"]) {
+        const avg = new Float64Array(T_); let share = 0;
+        for (let k = 0; k < RUNS; k++) {
+          const res = simulate(pol, mulberry32(seed * 1000 + k));
+          for (let t = 0; t < T_; t++) avg[t] += res.regret[t] / RUNS;
+          share += res.share / RUNS;
+        }
+        out[pol] = { avg, share };
+      }
+      const maxR = Math.max(...Object.values(out).map(o => o.avg[T_ - 1]));
+      const x = t => L + ((W_ - L - R) * t) / T_;
+      const y = v => T + (H - T - B) * (1 - v / maxR);
+      chart.innerHTML = "";
+      for (const v of [0, maxR / 2, maxR]) {
+        svg("line", { x1: L, x2: W_ - R, y1: y(v), y2: y(v), class: v ? "grid" : "axis" }, chart);
+        const t = svg("text", { x: L - 8, y: y(v) + 4, "font-size": 11, "text-anchor": "end" }, chart);
+        t.textContent = v.toFixed(0);
+      }
+      for (const tt of [0, 1000, 2000, 3000, 4000]) {
+        const t = svg("text", { x: x(tt), y: H - B + 18, "font-size": 11, "text-anchor": "middle" }, chart);
+        t.textContent = fmtInt(tt);
+      }
+      const xl = svg("text", { x: (W_ - R + L) / 2, y: H - 6, "font-size": 12, "text-anchor": "middle" }, chart);
+      xl.textContent = "impressions (lost clicks on the y axis)";
+      const cols = { greedy: "var(--s2)", eps: "var(--s4)", thompson: "var(--s1)" };
+      const names = { greedy: "greedy", eps: "ε-greedy", thompson: "Thompson" };
+      for (const pol of Object.keys(out)) {
+        const pts = []; for (let t = 0; t < T_; t += 40) pts.push(`${x(t)},${y(out[pol].avg[t])}`);
+        svg("polyline", { points: pts.join(" "), fill: "none", stroke: cols[pol], "stroke-width": 2 }, chart);
+        const lt = svg("text", { x: x(T_) + 6, y: y(out[pol].avg[T_ - 1]) + 4, "font-size": 11.5, "font-weight": 600 }, chart);
+        lt.textContent = names[pol];
+      }
+      r.set("g", `${Math.round(100 * out.greedy.share)}% of the time`);
+      r.set("e", `${Math.round(100 * out.eps.share)}% of the time`);
+      r.set("t", `${Math.round(100 * out.thompson.share)}% of the time`);
+    }
+    eps.input.addEventListener("change", render);
+    render();
+  };
+
+  /* ======================================================================
+   * M8.3 Feedback loop: a greedy recommender trains on its own exposure
+   * ==================================================================== */
+  W.feedbackLoop = node => {
+    const body = frame(node, "Simulate", "A recommender that learns only from what it shows");
+    const controls = document.createElement("div");
+    controls.className = "w-controls";
+    const eps = slider("Exploration slots in the top 10", { min: 0, max: 4, step: 1, value: 0 });
+    controls.append(eps.wrap);
+    const W_ = 640, H = 220, L = 50, R = 16, T = 12, B = 40;
+    const chart = svg("svg", { viewBox: `0 0 ${W_} ${H}`, class: "w-svg", role: "img", "aria-label": "Average true quality of the shown slate per round" });
+    const legend = document.createElement("div");
+    legend.className = "widget-note";
+    legend.innerHTML = `<span style="color:var(--s1)">━</span> true CTR of what the system shows &nbsp; <span style="color:var(--ink-3)">┄</span> best possible slate`;
+    const r = readout([["found", "true top-10 items in the final slate"], ["ever", "items ever shown"], ["ctr", "slate CTR in the last round"]]);
+    const note = document.createElement("p");
+    note.className = "widget-note";
+    note.textContent = "200 items. 20 start with history (popular yesterday); the rest have none and get a cautious prior estimate. Each round the system shows its 10 best estimates (minus exploration slots, filled at random) and learns only from those impressions. Averaged over 20 runs.";
+    body.append(controls, chart, r.box, note);
+
+    const N = 200, K = 10, ROUNDS = 60, IMPS = 200, RUNS = 20, PRIOR_N = 50, PRIOR_MEAN = 0.02;
+    function run(e, rng) {
+      const q = Array.from({ length: N }, (_, i) => (i < 20 ? 0.035 + 0.01 * rng() : i % 17 === 0 ? 0.07 + 0.03 * rng() : 0.01 + 0.04 * rng()));
+      const imp = q.map((_, i) => (i < 20 ? 2000 : 0)), clk = q.map((v, i) => (i < 20 ? Math.round(2000 * v) : 0));
+      const est = () => q.map((_, i) => (clk[i] + PRIOR_MEAN * PRIOR_N) / (imp[i] + PRIOR_N));
+      const oracle = [...q].sort((a, b) => b - a).slice(0, K).reduce((s, v) => s + v, 0) / K;
+      const curve = [], ever = new Set();
+      let slate = [];
+      for (let t = 0; t < ROUNDS; t++) {
+        const s = est();
+        const ranked = [...q.keys()].sort((a, b) => s[b] - s[a]);
+        slate = ranked.slice(0, K - e);
+        while (slate.length < K) { const c = Math.floor(rng() * N); if (!slate.includes(c)) slate.push(c); }
+        for (const i of slate) {
+          ever.add(i);
+          let c = 0; for (let k = 0; k < IMPS; k++) if (rng() < q[i]) c++;
+          imp[i] += IMPS; clk[i] += c;
+        }
+        curve.push(slate.reduce((acc, i) => acc + q[i], 0) / K);
+      }
+      const s = est();
+      const final = [...q.keys()].sort((a, b) => s[b] - s[a]).slice(0, K);
+      const topTrue = new Set([...q.keys()].sort((a, b) => q[b] - q[a]).slice(0, K));
+      return { curve, oracle, found: final.filter(i => topTrue.has(i)).length, ever: ever.size };
+    }
+    function render() {
+      const curve = new Array(ROUNDS).fill(0); let oracle = 0, found = 0, ever = 0;
+      for (let k = 0; k < RUNS; k++) {
+        const res = run(eps.value, mulberry32(500 + k));
+        res.curve.forEach((v, t) => (curve[t] += v / RUNS));
+        oracle += res.oracle / RUNS; found += res.found / RUNS; ever += res.ever / RUNS;
+      }
+      const x = t => L + ((W_ - L - R) * t) / (ROUNDS - 1);
+      const y = v => T + (H - T - B) * (1 - v / 0.1);
+      chart.innerHTML = "";
+      for (const v of [0, 0.025, 0.05, 0.075, 0.1]) {
+        svg("line", { x1: L, x2: W_ - R, y1: y(v), y2: y(v), class: v ? "grid" : "axis" }, chart);
+        const t = svg("text", { x: L - 8, y: y(v) + 4, "font-size": 11, "text-anchor": "end" }, chart);
+        t.textContent = `${(v * 100).toFixed(1)}%`;
+      }
+      const xl = svg("text", { x: (W_ + L) / 2, y: H - 6, "font-size": 12, "text-anchor": "middle" }, chart);
+      xl.textContent = "round";
+      for (const t of [0, 20, 40, 59]) {
+        const tt = svg("text", { x: x(t), y: H - B + 18, "font-size": 11, "text-anchor": "middle" }, chart);
+        tt.textContent = t + 1;
+      }
+      svg("line", { x1: L, x2: W_ - R, y1: y(oracle), y2: y(oracle), stroke: "var(--ink-3)", "stroke-dasharray": "4 4" }, chart);
+      svg("polyline", { points: curve.map((v, t) => `${x(t)},${y(v)}`).join(" "), fill: "none", stroke: "var(--s1)", "stroke-width": 2 }, chart);
+      r.set("found", `${found.toFixed(1)} / 10`);
+      r.set("ever", `${Math.round(ever)} of ${N}`);
+      r.set("ctr", `${(100 * curve[ROUNDS - 1]).toFixed(2)}%`);
+    }
+    eps.input.addEventListener("input", render);
+    render();
+  };
 })();

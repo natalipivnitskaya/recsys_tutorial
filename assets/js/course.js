@@ -15,7 +15,7 @@ const COURSE = [
         summary: "Implicit vs explicit feedback, what a positive is, and why the split must follow time." },
       { id: "m0-3", title: "Offline evaluation", file: "m0-3-metrics.html", minutes: 16,
         summary: "HitRate, Recall, nDCG, coverage and pairwise accuracy: what each measures and what it hides." },
-      { id: "m0-4", title: "Online experiments", minutes: 15,
+      { id: "m0-4", title: "Online experiments", file: "m0-4-experiments.html", minutes: 15,
         summary: "A/B tests, power and sample size, novelty effects, interleaving and long-term holdouts." },
     ],
   },
@@ -94,26 +94,26 @@ const COURSE = [
     id: "m7", num: "M7", title: "Serving and infrastructure",
     blurb: "Embedding tables that don't fit in memory, approximate nearest neighbours, and latency budgets.",
     lessons: [
-      { id: "m7-1", title: "Approximate nearest neighbour search", minutes: 15, summary: "IVF, HNSW, product quantisation, and recall/latency trade-offs." },
-      { id: "m7-2", title: "Embedding tables at scale", minutes: 15, summary: "Memory arithmetic, hashing, quantisation, sharding and sparse optimisers." },
-      { id: "m7-3", title: "Feature stores and training/serving skew", minutes: 12, summary: "One definition of every feature, point-in-time correctness, logging served features." },
+      { id: "m7-1", title: "Approximate nearest neighbour search", file: "m7-1-ann.html", minutes: 15, summary: "IVF, HNSW, product quantisation, and recall/latency trade-offs." },
+      { id: "m7-2", title: "Embedding tables at scale", file: "m7-2-embedding-tables.html", minutes: 15, summary: "Memory arithmetic, hashing, quantisation, sharding and sparse optimisers." },
+      { id: "m7-3", title: "Feature stores and training/serving skew", file: "m7-3-feature-store.html", minutes: 12, summary: "One definition of every feature, point-in-time correctness, logging served features." },
     ],
   },
   {
     id: "m8", num: "M8", title: "Beyond accuracy",
     blurb: "Reranking for diversity and freshness, exploration, and the feedback loops a recommender creates.",
     lessons: [
-      { id: "m8-1", title: "Diversity and reranking", minutes: 14, summary: "MMR, DPP, business rules and slate constraints." },
-      { id: "m8-2", title: "Exploration and bandits", minutes: 15, summary: "Epsilon-greedy, Thompson sampling and boosting new items." },
-      { id: "m8-3", title: "Bias and feedback loops", minutes: 14, summary: "Position bias, exposure bias, and off-policy evaluation." },
+      { id: "m8-1", title: "Diversity and reranking", file: "m8-1-diversity.html", minutes: 14, summary: "MMR, DPP, business rules and slate constraints." },
+      { id: "m8-2", title: "Exploration and bandits", file: "m8-2-exploration.html", minutes: 15, summary: "Epsilon-greedy, Thompson sampling and boosting new items." },
+      { id: "m8-3", title: "Bias and feedback loops", file: "m8-3-feedback-loops.html", minutes: 14, summary: "Position bias, exposure bias, and off-policy evaluation." },
     ],
   },
   {
     id: "m9", num: "M9", title: "System design",
     blurb: "Putting it all together: designing a recommender end to end, the way interviews and real projects demand.",
     lessons: [
-      { id: "m9-1", title: "A design template", minutes: 15, summary: "Requirements, metrics, data, features, models, serving, monitoring, in that order." },
-      { id: "m9-2", title: "Case studies by domain", minutes: 25, summary: "Music, short video, e-commerce, ads, people you may know." },
+      { id: "m9-1", title: "A design template", file: "m9-1-template.html", minutes: 15, summary: "Requirements, metrics, data, features, models, serving, monitoring, in that order." },
+      { id: "m9-2", title: "Case studies by domain", file: "m9-2-case-studies.html", minutes: 25, summary: "Music, short video, e-commerce, ads, people you may know." },
     ],
   },
 ];

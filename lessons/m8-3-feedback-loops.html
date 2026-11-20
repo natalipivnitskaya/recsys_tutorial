@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bias and feedback loops</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m8-3">
+<article class="page">
+<h1>Bias and feedback loops</h1>
+<p class="lede">A recommender's training data is a record of its own past decisions. What it showed, and where, shapes what it learns next. Left alone, this loop narrows the catalog and teaches the model its own biases. This lesson covers how the loop forms, the biases it creates, and the tools to correct them.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>how exposure, position and popularity bias enter the logs;</li>
+    <li>how a greedy system locks itself in, simulated;</li>
+    <li>inverse propensity scoring and off-policy evaluation.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>Three biases in every log</h2>
+<ul>
+  <li><strong>Exposure (selection) bias.</strong> Users can only engage with what was shown. An item with no clicks may be bad, or may simply never have been shown.</li>
+  <li><strong>Position bias.</strong> Items at the top get more clicks because they are seen more, not only because they are better. The same item clicks less at position 8 than at position 1.</li>
+  <li><strong>Popularity bias.</strong> Popular items collect more data, so the model is more confident about them, so they are shown more. Module 2 showed a training-time version: in-batch negatives. This is the system-level version.</li>
+</ul>
+
+<h2>Watch the loop close</h2>
+<div data-widget="feedbackLoop"></div>
+<p>With no exploration, the system shows yesterday's popular items forever. Its estimates for them are accurate, and it has no data about anything else. The genuinely best items, about a dozen unseen ones with click rates of 7–10%, are never found, and the slate stays around 4%. Give it one or two exploration slots and it finds several of them, so the slate's quality climbs, even though the random slots themselves cost a little. With four slots it ends with about 7 of the true top 10.</p>
+
+<div class="callout catch">
+  <div class="callout-title">The catch</div>
+  <p>The locked-in system looks fine on every metric computed from its own logs. Its predictions are well calibrated for what it shows and its offline accuracy is high. The loss is invisible unless you measure what it <em>didn't</em> show, which requires exploration or randomised data.</p>
+</div>
+
+<h2>Correcting for exposure: inverse propensity scoring</h2>
+<p>If the old policy showed item \(i\) to user \(u\) with probability \(p(i \mid u)\), the propensity, then clicks on rarely-shown items are under-represented. Weighting each logged example by \(1/p\) corrects the training objective in expectation:</p>
+$$\hat{\mathcal{L}} = \frac{1}{n} \sum_{(u, i) \in \text{logs}} \frac{\ell(u, i)}{p(i \mid u)}$$
+<p>For position bias, the propensity is the probability that position \(k\) is examined at all. It can be estimated from randomised swaps of results, or learned jointly with a "position tower" whose output is used during training and dropped at serving time (YouTube's shallow tower, Zhao et al., 2019).</p>
+<p>IPS is unbiased but high-variance: tiny propensities give huge weights. Practical versions clip the weights, normalise them (SNIPS), or combine them with a reward model (doubly robust estimators).</p>
+
+<h2>Off-policy evaluation</h2>
+<p>The same idea evaluates a <em>new</em> policy using logs from an old one, without an A/B test. Replay the logs and weight each logged reward by the ratio of the new policy's probability of that action to the old one's:</p>
+$$\hat V(\pi_{\text{new}}) = \frac{1}{n}\sum_{t} \frac{\pi_{\text{new}}(a_t \mid x_t)}{\pi_{\text{old}}(a_t \mid x_t)}\, r_t$$
+<p>It only works if the old policy gave non-zero probability to the actions the new one takes. Logs from a deterministic greedy system can't evaluate anything it never did. That is one more reason to log a little randomisation. YouTube applied off-policy correction to a REINFORCE recommender at scale (Chen et al., 2019).</p>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>Yambda's <code>is_organic</code> flag separates listens that came from the recommender's suggestions from listens the user found on their own. The ranking experiments used only recommendation-surface listens, which is exactly the biased exposure this lesson describes: the labels are clean, but the candidates were chosen by the previous system. Comparing models trained on organic versus recommended events is a natural follow-up experiment on this data.</p>
+</div>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Assume every log is biased by the system that produced it. Log propensities and a little randomisation, model position explicitly, correct with clipped or normalised IPS, and keep exploration in production so the loop never fully closes.</p>
+</div>
+
+<div class="callout interview">
+  <div class="callout-title">In the interview</div>
+  <p>When you discuss training data, say "the logs are biased by the previous model". Then name position bias with its fix (a position feature or tower, removed at serving), and exposure bias with its fix (exploration traffic and IPS). This is the point where interviewers separate production experience from course knowledge.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions.</p>
+  <div class="quiz-q" data-answer="1">
+    <p>How do you use a position feature during training without letting it affect serving?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Drop it from the logs.</button>
+      <button class="quiz-opt">Feed position into a separate shallow tower whose output is added to the logit during training, then set it to a fixed value (or drop the tower) at serving.</button>
+      <button class="quiz-opt">Sort candidates by position.</button>
+      <button class="quiz-opt">Use only position-1 impressions.</button>
+    </div>
+    <div class="quiz-why">The main model then learns relevance net of position, and position is explained by the side tower.</div>
+  </div>
+  <div class="quiz-q" data-answer="3">
+    <p>Why can't logs from a deterministic greedy recommender be used for off-policy evaluation of a different policy?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">They are too large.</button>
+      <button class="quiz-opt">They have no timestamps.</button>
+      <button class="quiz-opt">IPS requires binary rewards.</button>
+      <button class="quiz-opt">The old policy gave zero probability to the actions it didn't take, so there is no data on them and the importance weights are undefined.</button>
+    </div>
+    <div class="quiz-why">Off-policy evaluation needs overlap between the policies. Logged randomisation provides it.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>A locked-in recommender has excellent offline metrics. Why?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Its offline test set comes from its own exposure, so it is evaluated only on items it already knows well, never on the better items it never showed.</button>
+      <button class="quiz-opt">It is genuinely optimal.</button>
+      <button class="quiz-opt">The metrics are computed incorrectly.</button>
+      <button class="quiz-opt">Popular items are always best.</button>
+    </div>
+    <div class="quiz-why">Offline evaluation inherits the bias of the logging policy.</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Joachims, Swaminathan, Schnabel. <a href="https://arxiv.org/abs/1608.04468" target="_blank" rel="noopener">Unbiased Learning-to-Rank with Biased Feedback</a>. WSDM 2017.</li>
+    <li>Schnabel et al. <a href="https://arxiv.org/abs/1602.05352" target="_blank" rel="noopener">Recommendations as Treatments: Debiasing Learning and Evaluation</a>. ICML 2016.</li>
+    <li>Chen et al. <a href="https://arxiv.org/abs/1812.02353" target="_blank" rel="noopener">Top-K Off-Policy Correction for a REINFORCE Recommender System</a>. WSDM 2019.</li>
+    <li>Chaney, Stewart, Engelhardt. <a href="https://arxiv.org/abs/1710.11214" target="_blank" rel="noopener">How Algorithmic Confounding in Recommendation Systems Increases Homogeneity and Decreases Utility</a>. RecSys 2018.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

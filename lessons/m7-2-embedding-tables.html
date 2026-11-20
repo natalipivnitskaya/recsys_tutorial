@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Embedding tables at scale</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m7-2">
+<article class="page">
+<h1>Embedding tables at scale</h1>
+<p class="lede">In a recommendation model, the neural network is usually small and the embedding tables are huge. Most of the parameters, memory and engineering effort of an industrial recommender go into storing, sharding and updating id embeddings.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>the memory arithmetic of embedding tables, in training and in serving;</li>
+    <li>how tables are trained: sparse lookups, sparse gradients, sparse optimisers;</li>
+    <li>the options when a table doesn't fit: hashing, quantisation, sharding, tiering.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>The table is the model</h2>
+<p>A ranker might have a 10M-parameter MLP and a billion embedding rows. Memory is rows × dim × bytes, and in training, the optimiser state comes on top.</p>
+<div data-widget="memoryPlanner"></div>
+<p>At the defaults, 100M ids × 64 dims, the table is 26&nbsp;GB to serve in fp32 and 77&nbsp;GB to train with Adam. That's one feature. A production model has dozens of id features: user, item, author, creator, hashtags, query tokens.</p>
+
+<h2>Training: everything is sparse</h2>
+<p>A batch touches only the rows of the ids it contains, a tiny fraction of the table. Efficient training keeps it that way:</p>
+<ul>
+  <li><strong>Lookups</strong> gather rows; pooled features (a list of artists) use a fused gather-and-reduce (<code>EmbeddingBag</code>).</li>
+  <li><strong>Gradients</strong> are sparse: only touched rows get updates, applied with a scatter-add. A dense gradient the size of the table would waste memory and bandwidth.</li>
+  <li><strong>Optimisers</strong> must handle sparse updates. Adagrad, or row-wise Adagrad with one accumulator per row instead of per element, is the industry default for embeddings. Adam's moment estimates are awkward for rows that are updated rarely, and it triples memory.</li>
+  <li><strong>Frequency matters.</strong> A few head ids get most updates, and tail ids almost none. That is one cause of the one-epoch overfitting from lesson 3.2, and the reason frequency-aware tricks (separate learning rates, admission thresholds for new ids) exist.</li>
+</ul>
+
+<h2>When the table doesn't fit</h2>
+<table>
+  <thead><tr><th>Technique</th><th>How</th><th>Cost</th></tr></thead>
+  <tbody>
+    <tr><td>Hashing / multi-hash</td><td>map ids into a fixed number of rows (lesson 3.2)</td><td>collisions</td></tr>
+    <tr><td>Frequency thresholds</td><td>only give rows to ids seen ≥ k times; the rest share a default row</td><td>no personalisation for the tail</td></tr>
+    <tr><td>Mixed dimensions</td><td>large dims for head ids, small for tail ids</td><td>complexity</td></tr>
+    <tr><td>Quantisation</td><td>fp16 / int8 rows for serving, sometimes for training</td><td>small accuracy loss, usually negligible</td></tr>
+    <tr><td>Sharding</td><td>split tables across GPUs: table-wise, row-wise or column-wise</td><td>all-to-all communication every step</td></tr>
+    <tr><td>Tiered storage</td><td>hot rows in GPU memory, warm rows in CPU memory, cold rows on SSD</td><td>cache misses, latency</td></tr>
+    <tr><td>Semantic IDs / codes</td><td>build item vectors from a few shared code tables (Module 6)</td><td>less per-item identity</td></tr>
+  </tbody>
+</table>
+
+<h3>Model parallelism for tables, data parallelism for the MLP</h3>
+<p>DLRM-style training splits the work. Each GPU owns a shard of the embedding tables (model parallel). Every GPU runs the same dense network on its own slice of the batch (data parallel). An all-to-all exchange moves looked-up embeddings from table owners to the GPUs that need them. Libraries such as TorchRec plan the sharding automatically, balancing memory against communication.</p>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>The ranking experiments sized the problem away with one shared multi-hash table of 2<sup>20</sup> × 16 for all id features: 67&nbsp;MB, trained with AdamW on a laptop GPU. That's small enough that nothing above is needed, and it's a good reminder to do the arithmetic before reaching for distributed infrastructure.</p>
+</div>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Do the memory arithmetic first: rows × dim × bytes, times 2–3 in training. Keep updates sparse and use row-wise Adagrad for tables. When the table outgrows one device, start with hashing, frequency thresholds and quantisation, which are cheap, before sharding and tiering, which are expensive.</p>
+</div>
+
+<div class="callout interview">
+  <div class="callout-title">In the interview</div>
+  <p>Put a number on it: "100M users × 64 dims × 4 bytes ≈ 25 GB, more with optimiser state, so it won't fit on one GPU. I'd hash ids with a frequency threshold, serve in fp16, and shard row-wise if it still doesn't fit."</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Two questions.</p>
+  <div class="quiz-q" data-answer="1">
+    <p>Why is row-wise Adagrad popular for embedding tables?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">It converges faster than SGD on dense layers.</button>
+      <button class="quiz-opt">It adapts the learning rate per row with only one accumulator per row, so the optimiser state is tiny compared with Adam's two moments per element.</button>
+      <button class="quiz-opt">It doesn't need gradients.</button>
+      <button class="quiz-opt">It removes collisions.</button>
+    </div>
+    <div class="quiz-why">Memory for optimiser state dominates large tables. Row-wise Adagrad adds about 1/dim to the table size.</div>
+  </div>
+  <div class="quiz-q" data-answer="3">
+    <p>In DLRM-style training, what does the all-to-all communication step move?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">MLP gradients.</button>
+      <button class="quiz-opt">Training labels.</button>
+      <button class="quiz-opt">The whole embedding table.</button>
+      <button class="quiz-opt">Looked-up embedding vectors, from the GPUs that own the table shards to the GPUs processing each part of the batch, and their gradients back.</button>
+    </div>
+    <div class="quiz-why">Tables are model-parallel and the MLP is data-parallel. All-to-all connects the two.</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Naumov et al. <a href="https://arxiv.org/abs/1906.00091" target="_blank" rel="noopener">Deep Learning Recommendation Model for Personalization and Recommendation Systems (DLRM)</a>. 2019.</li>
+    <li>Ivchenko et al. <a href="https://dl.acm.org/doi/10.1145/3523227.3547387" target="_blank" rel="noopener">TorchRec: a PyTorch Domain Library for Recommendation Systems</a>. RecSys 2022.</li>
+    <li>Coleman et al. <a href="https://arxiv.org/abs/2305.12102" target="_blank" rel="noopener">Unified Embedding: Battle-Tested Feature Representations for Web-Scale ML Systems</a>. NeurIPS 2023.</li>
+    <li>Ginart et al. <a href="https://arxiv.org/abs/1909.11810" target="_blank" rel="noopener">Mixed Dimension Embeddings with Application to Memory-Efficient Recommendation Systems</a>. 2019.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Case studies by domain</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m9-2">
+<article class="page wide">
+<h1>Case studies by domain</h1>
+<p class="lede">Every recommender has the same skeleton, and every product has one or two twists that decide the design. Interviewers pick a product precisely to see whether you find its twist. This lesson lists the twist, the design decisions it forces, and the follow-up question you should expect, for nine common products. Then it walks through one of them in detail.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>the defining twist of nine recommendation products;</li>
+    <li>how each twist changes the nine-board template;</li>
+    <li>a complete worked example: music streaming.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>Nine products, nine twists</h2>
+<table>
+  <thead><tr><th>Product</th><th>The twist</th><th>What it changes</th><th>Expect to be asked</th></tr></thead>
+  <tbody>
+    <tr><td><b>Online retailer</b></td><td>owns inventory, so margin and stock are known; purchases are rare and delayed; each surface wants different behaviour</td><td>substitutes on product pages, complements in the cart; margin and stock in reranking; delayed-label handling</td><td>"Clear excess inventory without hurting the experience?" A capped boost in reranking, only when relevant, with margin and satisfaction guardrails.</td></tr>
+    <tr><td><b>Marketplace</b></td><td>many sellers list the same product; quality varies; fraud and gaming; unique items are always cold</td><td>listing deduplication, seller health as a constraint, fraud-resistant features, A/B interference through shared supply</td><td>"Balance buyers and sellers?" Buyer value is the objective; seller health is a constraint (exposure caps, new-seller exploration).</td></tr>
+    <tr><td><b>Social feed</b></td><td>a value model over many actions, including negative ones; integrity; content goes stale in hours; fan-out</td><td>multi-task heads incl. hide/report, integrity stage, push vs pull fan-out, freshness features</td><td>"Set the value-model weights?" From business priorities, tuned by A/B tests on long-term retention, checked against surveys.</td></tr>
+    <tr><td><b>Short video</b></td><td>one item at a time: every swipe is a label; millions of uploads a day; duration bias in watch labels</td><td>real-time training, staged traffic ramps for new videos, duration-normalised labels</td><td>"Handle duration bias?" Normalise completion by duration, bucket labels, check calibration per duration bucket.</td></tr>
+    <tr><td><b>Music streaming</b></td><td>repeats are normal; lean-back sequencing; skips depend on context; familiar vs new is tunable; full play ≠ like</td><td>separate heads, sequence reranking (transitions, artist spacing), familiar/new ratio per surface</td><td>"Measure discovery?" Listening share from artists new to the user that is played again within 30 days.</td></tr>
+    <tr><td><b>Ads</b></td><td>an auction: predicted rates set bids and prices; budgets and pacing; delayed, privacy-limited conversions</td><td>calibration as the main requirement, pCTR × pCVR, pacing, exact billing</td><td>"Why is calibration more important than AUC?" Prices use absolute probabilities; 20% over-prediction overcharges advertisers.</td></tr>
+    <tr><td><b>People You May Know</b></td><td>candidates from the social graph; the objective is reciprocal; privacy is the main risk; hub users explode the computation</td><td>friends-of-friends retrieval with hub capping, batch precomputation, acceptance × request probability</td><td>"Scale friends-of-friends?" Distributed graph joins, strong ties only, hub sampling, incremental updates, or graph embeddings with ANN.</td></tr>
+    <tr><td><b>Jobs / dating</b></td><td>both sides must say yes; congestion on popular items; sparse, slow labels; items expire; fairness and legal constraints</td><td>reciprocal score (product of both sides), congestion penalties, intermediate labels</td><td>"Why multiply both sides' probabilities?" A match needs both; either near zero wastes the recommendation.</td></tr>
+    <tr><td><b>Food delivery</b></td><td>geography limits candidates to hundreds of stores; real-time availability; time of day dominates; repeat orders; three-sided</td><td>geo filter instead of ANN, live ETA and supply features, reorder shelves, switchback tests</td><td>"Do you need ANN?" Not for stores: the geo filter leaves hundreds. Yes for dishes or search.</td></tr>
+  </tbody>
+</table>
+
+<h2>Worked example: music streaming</h2>
+<p>A typical prompt is "Design radio / autoplay for a music app". Here is the template filled in, with the music-specific decisions in bold.</p>
+
+<h3>1–2. Requirements and metrics</h3>
+<ul>
+  <li><strong>Surfaces with different jobs</strong>: Home (shelves mixing familiar and new), radio (a sequence where each next track depends on the previous one), a weekly discovery playlist (a batch of tracks the user hasn't heard).</li>
+  <li>Scale: 100M daily users, 100M tracks (about 100K new per day), roughly 60K requests per second at peak. Next track within 200 ms, prefetched.</li>
+  <li>Primary metric: listening time and retention. Secondary: saves and playlist adds. Discovery: listening from newly found artists that sticks. Guardrails: skip rate and artist concentration.</li>
+  <li>Score: \(w_1 P(\text{full play}) + w_2 P(\text{save}) - w_3 P(\text{skip} &lt; 30\text{s})\), with <strong>separate heads, because full play is not like</strong>.</li>
+</ul>
+
+<div class="callout yambda">
+  <div class="callout-title">Evidence you can quote</div>
+  <p>On Yambda, rankers trained only on full plays ranked likes <b>below random</b> (pairwise accuracy ≈ 0.48). A second head fixed it (0.544) without hurting full plays, while a naive \(\log P(\text{full}) + \log P(\text{like})\) score pushed full-play accuracy down to 0.49 (lessons 4.1 and 4.4). One sentence of this in an interview shows you have actually built it.</p>
+</div>
+
+<h3>3–4. Data and features</h3>
+<ul>
+  <li>Labels: a stream counts after 30 seconds, a skip under 30 seconds is the main negative, plus save, playlist add, and repeat within 7 days.</li>
+  <li><strong>Skips depend on context</strong>: a skip in "shuffle my liked songs" means "not now", a skip in a discovery playlist means "not for me". The surface is a feature, and labels are weighted by context.</li>
+  <li>User-made playlists are human-curated co-occurrence data, excellent for item-to-item similarity.</li>
+  <li>The strongest features: user×artist counters and recency ("last heard this track 2 days ago"), which control both repetition and fatigue. Session state (the last few skips) adjusts the mood within minutes.</li>
+</ul>
+
+<h3>5–6. Architecture and retrieval</h3>
+<ul>
+  <li>Radio is real-time: seed and session, then about 1,000 candidates, then the ranker, then sequence reranking, then the next 10 tracks, prefetched. The weekly discovery playlist is a batch job, computed once per user and stored.</li>
+  <li>Sources: co-listening item-to-item, playlist co-occurrence (item2vec), audio-embedding ANN for new releases, a two-tower model for long-term taste, a session sequence model for next-track intent, followed artists' new releases.</li>
+  <li>Index only playable, active tracks (about 30M): 30M × 128 × 4 bytes ≈ 15 GB, or about 0.5 GB with PQ.</li>
+</ul>
+
+<h3>7. Ranking and sequencing</h3>
+<ul>
+  <li>Multi-task ranker (full play, save, skip) with target attention over the last 20 tracks and context features (time, device, activity).</li>
+  <li><strong>Sequence reranking</strong>: artist spacing (at least 3 tracks apart), smooth transitions in tempo and energy, a familiar:new ratio per mode (e.g. 70:30 in radio, 0:100 in discovery), and licensing and explicit-content filters per region and user.</li>
+</ul>
+
+<h3>8–9. Evaluation, serving, monitoring</h3>
+<ul>
+  <li>Offline: skip prediction on held-out sessions, Recall@K of the next played track, by segment (new users, new releases, genres).</li>
+  <li><strong>The weekly playlist needs multi-week A/B tests</strong>: one sample per user per week. A long-term holdout measures whether discovery sticks.</li>
+  <li>Prefetch, but re-request after skips so the session can adapt. Licensing violations must be zero, enforced by a check independent of the model. Fallback: the seed artist's top tracks.</li>
+</ul>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Before designing anything, find the product's twist with the six questions from the previous lesson, and state it out loud. Then run the template, spending your extra minutes where the twist bites: sequencing for music, calibration for ads, reciprocity for matching, geography for delivery.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions.</p>
+  <div class="quiz-q" data-answer="1">
+    <p>For which product is calibration the main modelling requirement rather than ranking quality?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Music radio.</button>
+      <button class="quiz-opt">Ads, because predicted rates set bids and prices.</button>
+      <button class="quiz-opt">People You May Know.</button>
+      <button class="quiz-opt">Food delivery.</button>
+    </div>
+    <div class="quiz-why">An ads model with perfect order but inflated probabilities overcharges advertisers and breaks auto-bidding.</div>
+  </div>
+  <div class="quiz-q" data-answer="3">
+    <p>A food-delivery user sees 300 open stores within range. What does that mean for retrieval?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">A large HNSW index is required.</button>
+      <button class="quiz-opt">A two-tower model is mandatory.</button>
+      <button class="quiz-opt">Retrieval is impossible.</button>
+      <button class="quiz-opt">The geo filter already does most of retrieval's job; the ranker can score every open store directly.</button>
+    </div>
+    <div class="quiz-why">Recognising when a stage is unnecessary is part of good design. ANN is still useful for dish-level search.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>In job matching, why does the score multiply the probability that the candidate applies by the probability that the recruiter responds?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">A useful match needs both. If either is near zero the recommendation is wasted, which a product captures and a sum does not.</button>
+      <button class="quiz-opt">Multiplication is faster.</button>
+      <button class="quiz-opt">It increases diversity.</button>
+      <button class="quiz-opt">Recruiters pay per application.</button>
+    </div>
+    <div class="quiz-why">Reciprocal objectives are what distinguish two-sided matching from one-sided recommendation.</div>
+  </div>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

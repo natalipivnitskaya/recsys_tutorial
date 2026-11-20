@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Approximate nearest neighbour search</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m7-1">
+<article class="page">
+<h1>Approximate nearest neighbour search</h1>
+<p class="lede">A two-tower model is only fast if you can find the highest dot products among millions of item vectors in a few milliseconds. Exact search can't, so retrieval runs on approximate indexes that trade a little recall for a lot of speed. Knowing those trade-offs is part of designing retrieval.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>the three main ideas: partitioning (IVF), graphs (HNSW) and compression (PQ);</li>
+    <li>how to measure and tune the recall/latency trade-off;</li>
+    <li>the gap between maximum inner product search and nearest-neighbour search.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>Why exact search is too slow</h2>
+<p>Scoring one user against 100 million 128-dim items is 12.8 billion multiply-adds, about a second of CPU time per request. The goal is to look at a small fraction of the items and still find almost all of the true top-K. Quality is measured as <strong>recall@K against exact search</strong>: of the exact top K, how many did the index return?</p>
+
+<h2>Partitioning: IVF</h2>
+<p>An inverted-file index clusters the item vectors into \(C\) cells with k-means. At query time it compares the query with the \(C\) centroids, picks the <code>nprobe</code> nearest cells, and scans only the items inside them.</p>
+<div data-widget="annIvf"></div>
+<p>Move the query to a cell boundary and set nprobe to 1: true neighbours just across the boundary are missed. Raise nprobe and recall climbs while the share of items scanned grows. With \(C = \sqrt{N}\) cells, a common rule of thumb, a 100M-item index has 10,000 cells, and probing 20–50 of them scans well under 1% of the items.</p>
+
+<h2>Graphs: HNSW</h2>
+<p>Hierarchical Navigable Small World graphs connect each item to a few dozen near neighbours, in several layers of decreasing density. A query starts at the sparse top layer, greedily walks toward closer nodes, and drops to the denser layers below. The search touches a few thousand items regardless of catalog size. HNSW gives excellent recall at low latency and is the default in many vector databases. Its costs are memory, since the graph is stored next to the vectors, and slow inserts and deletes for a catalog that changes every hour.</p>
+
+<h2>Compression: product quantisation</h2>
+<p>Product quantisation (PQ) splits each vector into \(m\) sub-vectors and replaces each with the id of its nearest centroid in a small codebook (usually 256 centroids, so one byte). A 128-dim float32 vector of 512 bytes becomes, for example, 16 bytes, 32× smaller. Distances are approximated with lookup tables, which is fast. IVF-PQ combines both ideas: coarse cells plus compressed residuals. This is how billion-scale indexes fit in memory. A common pattern re-scores the top few hundred PQ results with exact vectors.</p>
+
+<table>
+  <thead><tr><th>Index</th><th>Strength</th><th>Weakness</th><th>Typical use</th></tr></thead>
+  <tbody>
+    <tr><td>Flat (exact)</td><td>perfect recall</td><td>linear cost</td><td>&lt; 1M items, or on a GPU</td></tr>
+    <tr><td>IVF</td><td>simple, tunable via nprobe</td><td>misses at cell boundaries</td><td>large catalogs, batch rebuilds</td></tr>
+    <tr><td>HNSW</td><td>best recall/latency on CPU</td><td>memory, update cost</td><td>tens of millions of items</td></tr>
+    <tr><td>IVF-PQ</td><td>tiny memory</td><td>approximate distances</td><td>hundreds of millions to billions</td></tr>
+  </tbody>
+</table>
+
+<h2>Inner product is not distance</h2>
+<p>Two-tower scores are dot products, but most indexes are built for Euclidean or cosine distance. The two agree only if all item vectors have the same norm. With unnormalised embeddings, where the norm encodes popularity (lesson 2.2), you must either use an index that supports maximum inner product search directly (ScaNN, FAISS's inner-product indexes) or apply the standard trick: append one extra coordinate \(\sqrt{M^2 - \lVert \mathbf{e}_i \rVert^2}\) to every item (where \(M\) is the largest item norm) and 0 to the query. Then Euclidean nearest neighbours equal largest inner products.</p>
+
+<div class="callout catch">
+  <div class="callout-title">The catch</div>
+  <p>ANN recall losses are silent. A 92%-recall index removes 8% of the candidates the model actually wanted, and the offline evaluation (which uses exact search) never sees it. Measure index recall on real queries as a monitored metric, and evaluate the full system with the index in the loop.</p>
+</div>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>With 157K tracks and 64-dim embeddings, the whole catalog is 40&nbsp;MB, and exact scoring of every test user is one matrix multiply on a laptop GPU. All reported metrics are therefore exact. At 100M tracks the same evaluation would need an index, and the index's recall would cap the system's recall.</p>
+</div>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Use exact search while the catalog fits (on a GPU, that's a few million items). Beyond that, choose HNSW for recall and latency, or IVF-PQ for memory. Tune nprobe or ef for at least 95% recall@K against exact search, monitor it, and make sure the index matches your similarity: inner product versus cosine.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Two questions.</p>
+  <div class="quiz-q" data-answer="2">
+    <p>Raising IVF's nprobe from 4 to 16 will:</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Reduce memory.</button>
+      <button class="quiz-opt">Change the trained embeddings.</button>
+      <button class="quiz-opt">Increase recall and latency, because more cells and items are scanned.</button>
+      <button class="quiz-opt">Have no effect on recall.</button>
+    </div>
+    <div class="quiz-why">nprobe is the main run-time knob of IVF: it trades latency for recall.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>Your two-tower model uses unnormalised dot products, but the index uses cosine similarity. What happens?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">The index ignores item norms, so it returns different items from the ones the model scores highest. That loses the popularity prior the norms encode.</button>
+      <button class="quiz-opt">Nothing; they are equivalent.</button>
+      <button class="quiz-opt">The index becomes exact.</button>
+      <button class="quiz-opt">Latency doubles.</button>
+    </div>
+    <div class="quiz-why">Use a MIPS-capable index, or the extra-coordinate transform, or train with normalised embeddings.</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Jégou, Douze, Schmid. <a href="https://ieeexplore.ieee.org/document/5432202" target="_blank" rel="noopener">Product Quantization for Nearest Neighbor Search</a>. TPAMI 2011.</li>
+    <li>Malkov, Yashunin. <a href="https://arxiv.org/abs/1603.09320" target="_blank" rel="noopener">Efficient and Robust Approximate Nearest Neighbor Search Using HNSW Graphs</a>. TPAMI 2018.</li>
+    <li>Guo et al. <a href="https://arxiv.org/abs/1908.10396" target="_blank" rel="noopener">Accelerating Large-Scale Inference with Anisotropic Vector Quantization (ScaNN)</a>. ICML 2020.</li>
+    <li>Bachrach et al. <a href="https://dl.acm.org/doi/10.1145/2645710.2645741" target="_blank" rel="noopener">Speeding Up the Xbox Recommender System Using a Euclidean Transformation for Inner-Product Spaces</a>. RecSys 2014.</li>
+    <li>Johnson, Douze, Jégou. <a href="https://arxiv.org/abs/1702.08734" target="_blank" rel="noopener">Billion-scale similarity search with GPUs (FAISS)</a>. 2017.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

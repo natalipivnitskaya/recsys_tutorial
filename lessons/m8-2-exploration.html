@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exploration and bandits</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m8-2">
+<article class="page">
+<h1>Exploration and bandits</h1>
+<p class="lede">A recommender that always shows its current best guess never learns whether its guesses are wrong. Exploration spends a little traffic on uncertain items to find better ones. Bandits are the theory of doing that efficiently.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>the exploration–exploitation trade-off and why greedy policies get stuck;</li>
+    <li>ε-greedy, UCB and Thompson sampling, and contextual bandits;</li>
+    <li>how exploration is done in production: new-item boosts, traffic ramps, exploration slots.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>The trade-off</h2>
+<p>Each impression can <em>exploit</em> (show the item with the best estimated reward) or <em>explore</em> (show an item whose reward is uncertain, to learn about it). Pure exploitation is greedy. It locks in on whatever looked best early, and an item that got unlucky in its first few impressions, or never got any, is never shown again. The cost of a policy is measured as <strong>regret</strong>: the clicks lost compared with always showing the truly best item.</p>
+
+<div data-widget="bandit"></div>
+
+<p>Six items with click rates of 3–9%. The 9% item is the best, but nobody knows it at the start. Greedy commits early and usually to the wrong item: it shows the best item only a few percent of the time, and its regret grows linearly forever. ε-greedy keeps exploring at a fixed rate and finds the best item, but it keeps paying for random exploration even after it is sure. Thompson sampling explores in proportion to uncertainty and gets the lowest regret.</p>
+
+<h2>The policies</h2>
+<ul>
+  <li><strong>ε-greedy</strong>: with probability ε show a random item, otherwise the best estimate. Simple and robust, but it explores blindly, wasting as much traffic on clearly bad items as on promising ones.</li>
+  <li><strong>UCB</strong> (upper confidence bound): show the item with the highest <em>optimistic</em> estimate, mean plus an uncertainty bonus that shrinks as the item collects impressions: "optimism in the face of uncertainty".</li>
+  <li><strong>Thompson sampling</strong>: keep a posterior over each item's rate, for example a Beta(clicks + 1, non-clicks + 1). Draw one sample from each and show the item with the highest draw. Uncertain items sometimes draw high and get explored. Confident bad items almost never do.</li>
+</ul>
+
+<h3>Contextual bandits</h3>
+<p>Real recommendations depend on the user and context, not only the item. Contextual bandits learn a model of reward from features and add exploration on top: LinUCB, for example, adds an uncertainty bonus derived from a linear model. Yahoo's news front page was an early large-scale example (Li et al., 2010). Neural versions approximate uncertainty with ensembles, dropout or the last layer's posterior.</p>
+
+<h2>Exploration in production</h2>
+<p>Few large recommenders run a textbook bandit end to end. Exploration usually appears in more controlled forms:</p>
+<ul>
+  <li><strong>New-item boosts</strong>: a score bonus that decays with an item's impression count, so every new item gets an initial audience.</li>
+  <li><strong>Staged traffic ramps</strong> (short-video platforms): every new video goes to a small pool of users. If it performs, it graduates to a larger pool, and so on. This is effectively a successive-elimination bandit.</li>
+  <li><strong>Exploration slots</strong>: one or two positions per page reserved for uncertain or new candidates, so exploration cost is bounded and measurable.</li>
+  <li><strong>Randomised logging</strong>: a small amount of randomisation also produces unbiased data for evaluating future models (next lesson).</li>
+</ul>
+
+<div class="callout catch">
+  <div class="callout-title">The catch</div>
+  <p>Exploration costs short-term metrics by design, so every A/B test without it looks slightly better. Without a long-term view, teams remove exploration one test at a time and end up with a stale, narrowing system. The value of exploration shows up over weeks: new items found, creators retained, the catalog kept healthy.</p>
+</div>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Never run a purely greedy recommender. Reserve a bounded amount of traffic for exploration: new-item boosts, exploration slots or Thompson-style sampling for uncertain candidates. Evaluate its value with long-term metrics.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Two questions.</p>
+  <div class="quiz-q" data-answer="2">
+    <p>Why does a greedy policy get stuck?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">It is too slow.</button>
+      <button class="quiz-opt">It explores too much.</button>
+      <button class="quiz-opt">It only updates estimates for items it shows. An item underestimated early is never shown again, so the estimate is never corrected.</button>
+      <button class="quiz-opt">It uses the wrong reward.</button>
+    </div>
+    <div class="quiz-why">The data the policy collects depends on the policy, which is the core of every feedback loop.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>What makes Thompson sampling explore more efficiently than ε-greedy?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">It explores in proportion to uncertainty: items that might plausibly be best get tried, and items confidently known to be bad almost never do.</button>
+      <button class="quiz-opt">It never explores.</button>
+      <button class="quiz-opt">It uses a larger ε.</button>
+      <button class="quiz-opt">It knows the true click rates.</button>
+    </div>
+    <div class="quiz-why">ε-greedy wastes exploration uniformly. Thompson targets it where information is valuable.</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Li, Chu, Langford, Schapire. <a href="https://arxiv.org/abs/1003.0146" target="_blank" rel="noopener">A Contextual-Bandit Approach to Personalized News Article Recommendation (LinUCB)</a>. WWW 2010.</li>
+    <li>Chapelle, Li. <a href="https://papers.nips.cc/paper/4321-an-empirical-evaluation-of-thompson-sampling" target="_blank" rel="noopener">An Empirical Evaluation of Thompson Sampling</a>. NeurIPS 2011.</li>
+    <li>Russo et al. <a href="https://arxiv.org/abs/1707.02038" target="_blank" rel="noopener">A Tutorial on Thompson Sampling</a>. 2018.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>
