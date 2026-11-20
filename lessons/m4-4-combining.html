@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Combining heads into one score</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m4-4">
+<article class="page">
+<h1>Combining heads into one score</h1>
+<p class="lede">A multi-task ranker outputs five probabilities. The feed needs one order. The formula that merges them is the most product-critical line of code in the ranking stack, and the easiest one to get silently wrong.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>why a naive sum of log-probabilities lets one head take over;</li>
+    <li>value models, rank fusion and how weights are tuned;</li>
+    <li>a real case where the joint score erased a task.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>The obvious formula, and what goes wrong</h2>
+<p>With full-play and like heads, a natural score is the log of the joint probability, if the events were independent:</p>
+$$s = \log P(\text{full}) + \log P(\text{like})$$
+<p>The problem is the <em>spread</em>. Full play happens about half the time, so its log-probabilities sit in a narrow range near \(\log 0.5\). Likes are rare, so \(\log P(\text{like})\) ranges from −1 to −8. When you add them, the term with the larger variance decides the order and the other is nearly ignored.</p>
+
+<div data-widget="fusion"></div>
+
+<p>The widget simulates 400 candidates with the two heads independent and a like spread about 5× wider. At \(w = 1\), the sum agrees with the like head (ρ ≈ 0.98) and barely with full play (ρ ≈ 0.18). Even \(w = 0.25\) already favours likes. Switch to rank fusion: averaging <em>ranks</em> makes the weight mean what it says, and at \(w = 0.5\) both heads get an equal say.</p>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>The multi-task ranker's heads were good on their own: <b>0.597</b> on full plays and <b>0.544</b> on likes. Ranked by the joint score \(\log P(\text{full}) + \log P(\text{like})\), like-accuracy stayed high (0.539) but full-play accuracy fell to <b>0.49</b>, below random. The like term dominated the sum, exactly as in the widget. One unweighted line erased a task the model had learned well.</p>
+</div>
+<div data-widget="yambdaRanking" data-highlight="mt,mt-joint"></div>
+
+<h2>Better ways to combine</h2>
+<h3>Value models</h3>
+<p>Most production feeds use a weighted sum of <em>probabilities</em> (not logs), with weights that express business value:</p>
+$$s = \sum_k w_k\, P(\text{event}_k)$$
+<p>For example, \(1 \cdot P(\text{click}) + 5 \cdot P(\text{like}) + 20 \cdot P(\text{share}) - 50 \cdot P(\text{hide})\). This only means something if every head is <strong>calibrated</strong>. A head that systematically over-predicts gets an invisible extra weight. Multiplicative forms such as \(\prod_k P_k^{w_k}\), the same as weighted log sums, are also common and need the same care with spreads.</p>
+
+<h3>Rank or normalised fusion</h3>
+<p>Convert each head's score into a rank or a z-score within the candidate set, then combine. This makes the weights scale-free and robust to calibration drift, at the cost of losing absolute magnitudes. One candidate with a 90% share probability gets no more credit than one ranked first at 5%.</p>
+
+<h3>Tuning the weights</h3>
+<p>The weights are a product decision expressed as numbers, and offline metrics only partly inform them. A common loop is:</p>
+<ol>
+  <li>Pick candidate weightings on a validation set, tracing the trade-off between tasks: how much full-play accuracy each unit of like-accuracy costs.</li>
+  <li>Test a few points on that frontier online.</li>
+  <li>Choose by the product's north-star metric (long-term retention or satisfaction), not by any single head.</li>
+</ol>
+<p>Some teams learn the weights with Bayesian optimisation over online metrics, or train a small model to map head outputs to a long-term objective. Either way, re-tune whenever a head is retrained, because its calibration and spread can change.</p>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Never add log-probabilities with equal weights and assume it is balanced. Calibrate the heads and use a value model with explicit weights, or fuse ranks. Then check each task's metric under the <em>combined</em> score, not just under its own head.</p>
+</div>
+
+<div class="callout interview">
+  <div class="callout-title">In the interview</div>
+  <p>After "I'd use a multi-task ranker", expect "How do you combine the heads?" A strong answer covers a calibrated value model with business weights, why calibration matters, how the weights are tuned online, and the dominance problem when scales differ.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Two questions.</p>
+  <div class="quiz-q" data-answer="0">
+    <p>Why did \(\log P(\text{full}) + \log P(\text{like})\) rank almost entirely by like?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">\(\log P(\text{like})\) varies much more across candidates because likes are rare, so it decides the order of the sum.</button>
+      <button class="quiz-opt">The like head was better trained.</button>
+      <button class="quiz-opt">Log-probabilities can't be added.</button>
+      <button class="quiz-opt">The full-play head was miscalibrated.</button>
+    </div>
+    <div class="quiz-why">In a sum, order is driven by the term with the larger variance, whatever the intended weighting.</div>
+  </div>
+  <div class="quiz-q" data-answer="2">
+    <p>A value model \(s = P(\text{click}) + 10 \cdot P(\text{purchase})\) suddenly favours purchases far more after the purchase head was retrained. What is the likely cause?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">The weights changed.</button>
+      <button class="quiz-opt">More purchases happened.</button>
+      <button class="quiz-opt">The new head is miscalibrated (over-predicts), which acts as a hidden extra weight. Check its calibration and re-tune.</button>
+      <button class="quiz-opt">Value models are unstable by design.</button>
+    </div>
+    <div class="quiz-why">Value models assume calibrated probabilities. Monitor predicted-to-observed ratios per head.</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Zhao et al. <a href="https://dl.acm.org/doi/10.1145/3298689.3346997" target="_blank" rel="noopener">Recommending What Video to Watch Next: A Multitask Ranking System</a>. RecSys 2019. Combining engagement and satisfaction objectives.</li>
+    <li>Meta. <a href="https://transparency.meta.com/features/explaining-ranking/" target="_blank" rel="noopener">Explaining ranking</a>. Public descriptions of feed ranking as weighted predictions of many engagements.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="../assets/data/yambda.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

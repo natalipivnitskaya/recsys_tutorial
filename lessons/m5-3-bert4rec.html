@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BERT4Rec and the cloze objective</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m5-3">
+<article class="page">
+<h1>BERT4Rec and the cloze objective</h1>
+<p class="lede">BERT4Rec asked whether recommendation, like language understanding, benefits from reading in both directions. The answer turned out to be mostly a lesson about experimental comparisons: what you train with, and for how long, can matter more than the architecture.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>how the cloze (masked-item) objective trains a bidirectional encoder;</li>
+    <li>the train–serve mismatch it creates, and how BERT4Rec handles it;</li>
+    <li>what replicability studies found when comparing it with SASRec.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>From next-item to fill-in-the-blank</h2>
+<p>A bidirectional encoder lets every position attend to every other. That's useless for next-item prediction: position \(t\) could simply look at \(i_{t+1}\). BERT4Rec (Sun et al., 2019) borrows BERT's masked-language-model objective instead. Replace a random fraction \(\rho\) of the items with a <code>[MASK]</code> token, and train the model to recover them from context on both sides:</p>
+$$\mathcal{L} = -\sum_{t \in \mathcal{M}} \log p\left(i_t \mid \tilde{i}_{1}, \dots, \tilde{i}_{n}\right)$$
+<p>where \(\mathcal{M}\) is the set of masked positions and \(\tilde{i}\) is the corrupted sequence. At inference, append a <code>[MASK]</code> after the last real item and read its prediction.</p>
+
+<div data-widget="attentionMask" data-mode="cloze"></div>
+
+<p>Compare the two modes. Causal training gets a target at every position. Cloze training only gets targets at masked positions, 2 of 8 at a 25% mask ratio. Random masking does produce many different training examples from one sequence across epochs, a kind of data augmentation, but each pass gives a weaker signal. That's one reason BERT4Rec needs long training.</p>
+
+<h2>The train–serve mismatch</h2>
+<p>During training, masks appear anywhere in the sequence and the model sees future context around them. During serving, the only mask is at the end, with no right context. To narrow the gap, BERT4Rec also adds training samples where only the last item is masked. The mismatch never fully disappears. A causal model trains on exactly the task it serves.</p>
+
+<h2>Is it better than SASRec?</h2>
+<p>The original paper reported large gains over SASRec. Later work complicated the picture:</p>
+<ul>
+  <li><strong>Training time.</strong> Petrov and Macdonald (2022) reviewed published comparisons and found BERT4Rec results inconsistent across papers. Their default-configuration runs didn't reproduce the original numbers. Matching them required training up to 30× longer, and many later papers had compared against an underfitted BERT4Rec.</li>
+  <li><strong>Loss, not direction.</strong> BERT4Rec trains with a full softmax over items, while the original SASRec used BCE with one negative. Giving SASRec a softmax (Klenitskiy and Vasilev, 2023) or a calibrated loss with more negatives (gSASRec, 2023) made SASRec match or beat BERT4Rec, while training faster.</li>
+</ul>
+<p>The current consensus is that both are strong when trained properly, and that comparisons must equalise loss, negatives and training budget. Causal models are simpler to serve and make the most of each sequence, so they are the more common production choice.</p>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>The project uses the causal design, trained with a sampled softmax and logQ, and it reached Recall@100 0.122 after 20 epochs. Its own training curve echoes the BERT4Rec lesson: judged after one epoch (0.030), the Transformer would have looked like a failure next to the bag of items (0.108). Under-training is the most common way to get sequence-model comparisons wrong.</p>
+</div>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Prefer a causal model with a softmax-style loss as the default sequential recommender. If you compare architectures, fix the loss, the number of negatives and the training budget first. Otherwise you are comparing training setups, not models.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Two questions.</p>
+  <div class="quiz-q" data-answer="1">
+    <p>Why can't a bidirectional encoder be trained with plain next-item prediction?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">It is too slow.</button>
+      <button class="quiz-opt">Each position could attend to the next item and copy it, so the task becomes trivial.</button>
+      <button class="quiz-opt">It has no position embeddings.</button>
+      <button class="quiz-opt">It needs labels for every item.</button>
+    </div>
+    <div class="quiz-why">Hence masking: hide the targets, then predict them from both sides.</div>
+  </div>
+  <div class="quiz-q" data-answer="3">
+    <p>A paper shows BERT4Rec far ahead of SASRec. What should you check first?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">The number of attention heads.</button>
+      <button class="quiz-opt">The dataset size only.</button>
+      <button class="quiz-opt">Whether position embeddings were learned.</button>
+      <button class="quiz-opt">Whether both used comparable losses and negatives, and whether both were trained to convergence.</button>
+    </div>
+    <div class="quiz-why">Replicability studies traced much of the reported gap to these two factors.</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Sun et al. <a href="https://arxiv.org/abs/1904.06690" target="_blank" rel="noopener">BERT4Rec: Sequential Recommendation with Bidirectional Encoder Representations from Transformer</a>. CIKM 2019.</li>
+    <li>Petrov, Macdonald. <a href="https://arxiv.org/abs/2207.07483" target="_blank" rel="noopener">A Systematic Review and Replicability Study of BERT4Rec for Sequential Recommendation</a>. RecSys 2022.</li>
+    <li>Klenitskiy, Vasilev. <a href="https://arxiv.org/abs/2309.07602" target="_blank" rel="noopener">Turning Dross Into Gold Loss: is BERT4Rec really better than SASRec?</a> RecSys 2023.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

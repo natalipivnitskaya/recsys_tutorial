@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SASRec: causal self-attention</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m5-2">
+<article class="page">
+<h1>SASRec: causal self-attention</h1>
+<p class="lede">SASRec is GPT for interaction histories: items are tokens, the model reads left to right, and every position predicts the next item. It is simple and strong, and with the right loss it remains one of the best sequential recommenders.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>the SASRec architecture: item and position embeddings, causal blocks, a shared output table;</li>
+    <li>how a causal mask gives a training signal at every position in one pass;</li>
+    <li>why the loss and negative sampling matter as much as the architecture.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>Architecture</h2>
+<p>Take the user's last \(n\) items \(i_1, \dots, i_n\). The input at position \(t\) is the item embedding plus a learned position embedding, \(\mathbf{x}_t = \mathbf{E}[i_t] + \mathbf{P}[t]\). A stack of Transformer blocks (self-attention, MLP, residuals, LayerNorm) produces hidden states \(\mathbf{h}_1, \dots, \mathbf{h}_n\). The score of item \(j\) at position \(t\) is a dot product with the <em>same</em> item table:</p>
+$$r(t, j) = \langle \mathbf{h}_t, \mathbf{E}[j] \rangle$$
+<p>The output layer is the input table, which keeps parameters down and makes the model a two-tower model whose user tower happens to be a Transformer. Serving is unchanged: take \(\mathbf{h}_n\) and look up the nearest items in an ANN index.</p>
+
+<h2>The causal mask</h2>
+<p>Attention is masked so that position \(t\) only attends to positions \(\le t\). Its output then summarises exactly the history up to \(t\), and it can be trained to predict \(i_{t+1}\) without seeing it. One forward pass trains all positions at once.</p>
+<div data-widget="attentionMask" data-mode="causal"></div>
+<p>Hover the rows: each output sees only its past, and every position except the last has a target. A sequence of length \(n\) yields \(n-1\) training examples for the price of one pass. The two-tower model needed a separate example per prefix.</p>
+
+<div class="code" data-src="src/recsys/sequential/models.py" data-href="$REPO/blob/main/src/recsys/sequential/models.py">
+<pre><code class="language-python">class CausalSelfAttention(nn.Module):
+    def forward(self, x, mask):
+        batch, seq_len, d_model = x.shape
+        q, k, v = self.qkv(x).view(batch, seq_len, 3, self.n_heads, -1).permute(2, 0, 3, 1, 4)
+        causal = torch.ones(seq_len, seq_len, dtype=torch.bool, device=x.device).tril()
+        attn_mask = causal &amp; mask[:, None, None, :]          # no future, no padding
+        out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask,
+                                             dropout_p=self.dropout if self.training else 0.0)
+        return self.proj(out.transpose(1, 2).reshape(batch, seq_len, d_model))
+
+
+class TransformerUserEncoder(nn.Module):
+    def forward(self, history):
+        item_ids, mask = self.pad(history["item_id"], history["length"])
+        x = self.item_embeddings(item_ids) + self.position_embeddings.weight
+        return self.gpt(x, mask), mask                          # hidden state at every position</code></pre>
+</div>
+
+<h2>Training data: windows, not prefixes</h2>
+<p>Long histories are cut into non-overlapping windows of up to \(n\) steps, with input \([i_1 \dots i_L]\) and targets \([i_2 \dots i_{L+1}]\). Each interaction is a target exactly once per epoch, the same budget as the two-tower model, but at a fraction of the cost per example.</p>
+
+<h2>The loss matters more than the paper suggests</h2>
+<p>The original SASRec trained with binary cross-entropy against <strong>one</strong> random negative per position. Later work showed this undersells the architecture badly:</p>
+<ul>
+  <li><strong>Softmax beats BCE.</strong> Klenitskiy and Vasilev (2023) trained SASRec with a full or sampled softmax and found it outperformed BERT4Rec, reversing the common conclusion that bidirectional models are better.</li>
+  <li><strong>Overconfidence.</strong> Petrov and Macdonald (gSASRec, 2023) showed that BCE with few negatives makes the model overconfident about popular items, and proposed a calibrated loss that fixes it with many fewer negatives than a full softmax.</li>
+  <li><strong>Sampling bias.</strong> Negatives drawn from the batch carry the popularity bias of Module 2, so logQ correction applies here too.</li>
+</ul>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>The Transformer user tower (2 layers, 2 heads, d = 64, last 100 likes) uses a sampled softmax at every position with 512 negatives drawn from the batch's own targets, logQ correction and accidental-hit masking. <b>Without logQ</b> it scored Recall@100 <b>0.025</b> at epoch 10, below TopPop. <b>With logQ</b> it scored <b>0.107</b>. The bias costs a sequence model far more than a bag of items (where in-batch without correction still reached 0.056). An expressive user tower learns the sampler's popularity penalty very well.</p>
+</div>
+
+<h2>Practical details</h2>
+<ul>
+  <li><strong>Pre-LayerNorm</strong> blocks, dropout around 0.1–0.2, and learned positions are standard. Short histories are padded and masked.</li>
+  <li><strong>Sequence length</strong> trades context for cost (attention is quadratic). For long histories, combine a short recent window with summary features of the long tail, or use efficient attention.</li>
+  <li><strong>Exclude or keep seen items</strong> at inference according to the product (re-listening is normal in music).</li>
+  <li><strong>Side information</strong> such as time gaps, action types and item features can be added to the input tokens. HSTU (lesson 5.4) builds this into the architecture.</li>
+</ul>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>SASRec with a sampled softmax, many negatives and logQ correction is a very strong sequential baseline. Train it for many epochs, mask padding and accidental hits, and serve the last hidden state through the same ANN index as any two-tower model.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions.</p>
+  <div class="quiz-q" data-answer="0">
+    <p>Why can SASRec train on every position of a sequence in one forward pass?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">The causal mask ensures position \(t\) has only seen items up to \(t\), so predicting \(i_{t+1}\) from it doesn't leak the answer.</button>
+      <button class="quiz-opt">Positions are independent.</button>
+      <button class="quiz-opt">It uses a bidirectional encoder.</button>
+      <button class="quiz-opt">It predicts only the last item.</button>
+    </div>
+    <div class="quiz-why">Without the mask, position \(t\) could attend to \(i_{t+1}\) and copy it.</div>
+  </div>
+  <div class="quiz-q" data-answer="2">
+    <p>How is a trained SASRec served for retrieval?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">By running it once per candidate item.</button>
+      <button class="quiz-opt">By decoding items token by token.</button>
+      <button class="quiz-opt">By taking the last position's hidden state as the user vector and searching the item table with ANN.</button>
+      <button class="quiz-opt">By averaging all hidden states.</button>
+    </div>
+    <div class="quiz-why">The output layer is the item table, so the model is a two-tower model with a sequential user tower.</div>
+  </div>
+  <div class="quiz-q" data-answer="3">
+    <p>What changed the "BERT4Rec beats SASRec" conclusion in later studies?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Larger datasets.</button>
+      <button class="quiz-opt">Deeper models.</button>
+      <button class="quiz-opt">Removing position embeddings.</button>
+      <button class="quiz-opt">Training SASRec with a softmax loss over many negatives instead of BCE with one negative.</button>
+    </div>
+    <div class="quiz-why">The comparison had mixed the architecture with the loss. Equalising the loss reversed it.</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Kang, McAuley. <a href="https://arxiv.org/abs/1808.09781" target="_blank" rel="noopener">Self-Attentive Sequential Recommendation (SASRec)</a>. ICDM 2018.</li>
+    <li>Klenitskiy, Vasilev. <a href="https://arxiv.org/abs/2309.07602" target="_blank" rel="noopener">Turning Dross Into Gold Loss: is BERT4Rec really better than SASRec?</a> RecSys 2023.</li>
+    <li>Petrov, Macdonald. <a href="https://arxiv.org/abs/2308.07192" target="_blank" rel="noopener">gSASRec: Reducing Overconfidence in Sequential Recommendation Trained with Negative Sampling</a>. RecSys 2023.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shared bottoms, MMoE and PLE</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m4-1">
+<article class="page">
+<h1>Shared bottoms, MMoE and PLE</h1>
+<p class="lede">A feed is judged on many engagements at once: clicks, watch time, likes, shares, purchases. Training one model per signal wastes data and compute. One shared model works well when the tasks agree and badly when they don't. The multi-task architectures in this lesson are different answers to how much to share.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>why multi-task models are standard in ranking;</li>
+    <li>hard parameter sharing and its failure mode, negative transfer;</li>
+    <li>how MMoE and PLE let tasks share selectively through gated experts.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>Why multiple tasks</h2>
+<p>Every engagement type answers a different question. A click says "looked interesting", a full play "didn't bore me", a like "want more of this", a share "worth telling someone". Product goals combine them, and the ranker must predict each. Multi-task learning puts all of them in one network, for three reasons:</p>
+<ul>
+  <li><strong>Data efficiency.</strong> Rare labels such as likes, purchases and shares borrow representation from frequent ones such as plays and clicks.</li>
+  <li><strong>Serving cost.</strong> One forward pass instead of five models, one feature fetch, one set of embeddings.</li>
+  <li><strong>Consistency.</strong> The heads see the same representation of the user and item, so their predictions are easier to combine.</li>
+</ul>
+
+<h2>Hard sharing and negative transfer</h2>
+<p>The simplest design is a <strong>shared bottom</strong>: one network computes a representation and each task has its own small head on top. It works well when tasks are related. When they pull in different directions, the shared layers compromise, and one task, typically the rare or weakly related one, gets worse than if it had its own model. This is <strong>negative transfer</strong>.</p>
+
+<figure class="diagram">
+<svg viewBox="0 0 660 230" role="img" aria-label="Shared-bottom, MMoE and PLE architectures side by side">
+  <style>
+    .bx{fill:var(--bg-raised);stroke:var(--line-strong);stroke-width:1.5} .sh{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.5}
+    .ta{fill:color-mix(in srgb, var(--s1) 18%, var(--bg-raised));stroke:var(--s1);stroke-width:1.5}
+    .tb{fill:color-mix(in srgb, var(--s2) 18%, var(--bg-raised));stroke:var(--s2);stroke-width:1.5}
+    .gt{fill:var(--bg-sunken);stroke:var(--ink-3);stroke-width:1.2}
+    .t{font:12px var(--sans);fill:var(--ink)} .h{font:600 13px var(--sans);fill:var(--ink)} .l{stroke:var(--ink-3);stroke-width:1.2;fill:none}
+  </style>
+  <text class="h" x="95" y="18" text-anchor="middle">Shared bottom</text>
+  <rect class="sh" x="35" y="120" width="120" height="40" rx="7"/><text class="t" x="95" y="145" text-anchor="middle">shared layers</text>
+  <rect class="ta" x="35" y="50" width="54" height="34" rx="7"/><text class="t" x="62" y="72" text-anchor="middle">head A</text>
+  <rect class="tb" x="101" y="50" width="54" height="34" rx="7"/><text class="t" x="128" y="72" text-anchor="middle">head B</text>
+  <path class="l" d="M62 120V84M128 120V84M95 190V160"/><text class="t" x="95" y="205" text-anchor="middle">features</text>
+
+  <text class="h" x="330" y="18" text-anchor="middle">MMoE</text>
+  <rect class="sh" x="240" y="120" width="52" height="40" rx="7"/><text class="t" x="266" y="145" text-anchor="middle">E1</text>
+  <rect class="sh" x="304" y="120" width="52" height="40" rx="7"/><text class="t" x="330" y="145" text-anchor="middle">E2</text>
+  <rect class="sh" x="368" y="120" width="52" height="40" rx="7"/><text class="t" x="394" y="145" text-anchor="middle">E3</text>
+  <rect class="gt" x="262" y="92" width="44" height="18" rx="5"/><text class="t" x="284" y="105" text-anchor="middle">gate A</text>
+  <rect class="gt" x="354" y="92" width="44" height="18" rx="5"/><text class="t" x="376" y="105" text-anchor="middle">gate B</text>
+  <rect class="ta" x="257" y="44" width="54" height="34" rx="7"/><text class="t" x="284" y="66" text-anchor="middle">head A</text>
+  <rect class="tb" x="349" y="44" width="54" height="34" rx="7"/><text class="t" x="376" y="66" text-anchor="middle">head B</text>
+  <path class="l" d="M266 120L284 110M330 120L284 110M394 120L284 110M266 120L376 110M330 120L376 110M394 120L376 110M284 92V78M376 92V78M330 190V160"/>
+  <text class="t" x="330" y="205" text-anchor="middle">features</text>
+
+  <text class="h" x="565" y="18" text-anchor="middle">PLE</text>
+  <rect class="ta" x="478" y="120" width="50" height="40" rx="7"/><text class="t" x="503" y="138" text-anchor="middle">A-only</text><text class="t" x="503" y="152" text-anchor="middle">experts</text>
+  <rect class="sh" x="540" y="120" width="50" height="40" rx="7"/><text class="t" x="565" y="138" text-anchor="middle">shared</text><text class="t" x="565" y="152" text-anchor="middle">experts</text>
+  <rect class="tb" x="602" y="120" width="50" height="40" rx="7"/><text class="t" x="627" y="138" text-anchor="middle">B-only</text><text class="t" x="627" y="152" text-anchor="middle">experts</text>
+  <rect class="gt" x="490" y="92" width="44" height="18" rx="5"/><text class="t" x="512" y="105" text-anchor="middle">gate A</text>
+  <rect class="gt" x="596" y="92" width="44" height="18" rx="5"/><text class="t" x="618" y="105" text-anchor="middle">gate B</text>
+  <rect class="ta" x="485" y="44" width="54" height="34" rx="7"/><text class="t" x="512" y="66" text-anchor="middle">head A</text>
+  <rect class="tb" x="591" y="44" width="54" height="34" rx="7"/><text class="t" x="618" y="66" text-anchor="middle">head B</text>
+  <path class="l" d="M503 120L512 110M565 120L512 110M565 120L618 110M627 120L618 110M512 92V78M618 92V78M565 190V160"/>
+  <text class="t" x="565" y="205" text-anchor="middle">features</text>
+</svg>
+<figcaption>From left to right, tasks get more control over what they share. Gates are small softmax layers over the experts, computed from the input, one per task.</figcaption>
+</figure>
+
+<h2>MMoE: experts and per-task gates</h2>
+<p>Multi-gate Mixture-of-Experts (Ma et al., 2018) replaces the shared bottom with several <strong>experts</strong> (small MLPs) and gives each task its own <strong>gate</strong>, a softmax over the experts computed from the input:</p>
+$$h^{(k)}(x) = \sum_{e=1}^{E} g^{(k)}_e(x)\, f_e(x), \qquad g^{(k)}(x) = \operatorname{softmax}(W^{(k)} x)$$
+<p>Task \(k\)'s head reads its own mixture \(h^{(k)}\). If two tasks agree, their gates converge to the same experts and they share fully. If they conflict, the gates pull apart and each task relies on different experts. Because the gate depends on \(x\), the amount of sharing can vary across users and items.</p>
+<p>YouTube used MMoE for its watch-next ranker, with engagement and satisfaction objectives as separate tasks (Zhao et al., 2019).</p>
+
+<div class="code" data-src="MMoE layer (PyTorch)">
+<pre><code class="language-python">class MMoE(nn.Module):
+    def __init__(self, dim, num_experts, num_tasks, expert_dim):
+        super().__init__()
+        self.experts = nn.ModuleList(
+            nn.Sequential(nn.Linear(dim, expert_dim), nn.ReLU()) for _ in range(num_experts)
+        )
+        self.gates = nn.ModuleList(nn.Linear(dim, num_experts) for _ in range(num_tasks))
+
+    def forward(self, x):
+        experts = torch.stack([e(x) for e in self.experts], dim=1)       # (B, E, H)
+        return [
+            (torch.softmax(g(x), dim=-1).unsqueeze(-1) * experts).sum(1)   # (B, H) per task
+            for g in self.gates
+        ]</code></pre>
+</div>
+
+<div class="callout catch">
+  <div class="callout-title">The catch</div>
+  <p>Gates can collapse: one expert takes almost all the weight for every task, and MMoE degenerates into a shared bottom. Watch the gate entropy during training. Common remedies are dropout on the gate outputs, or adding task-specific experts, which is what PLE does.</p>
+</div>
+
+<h2>PLE: shared and task-specific experts</h2>
+<p>Progressive Layered Extraction (Tang et al., 2020, Tencent Video) splits the experts explicitly: some are <strong>shared</strong>, some belong to <strong>one task only</strong>. Each task's gate mixes its own experts with the shared ones. Stacking several such layers ("progressive extraction") lets later layers refine what is shared. Task-specific experts guarantee each task a private capacity that conflicts can't overwrite, which is the direct fix for negative transfer. PLE reported gains on all tasks at once, where MMoE often trades one task against another.</p>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>The multi-task ranker is the simplest design: a shared bottom (DCN-v2 with a mixture of low-rank experts, then an MLP) with one linear head for full play and one for like, trained with the summed BCE losses. Even this was enough to fix the like problem. Single-task full-play models scored <b>below random</b> on likes (≈0.48). The two-head model reached <b>0.544</b> on likes while keeping full-play accuracy at <b>0.597</b>, matching the single-task models. No negative transfer was measurable here, so MMoE or PLE would be the next step only if one task started losing.</p>
+</div>
+
+<div data-widget="yambdaRanking" data-highlight="mt,dcn-mix"></div>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Start with a shared bottom and one head per engagement. Compare each head against a single-task model. If a task loses (negative transfer), move to MMoE, and to PLE if the gates collapse or tasks still trade off.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions.</p>
+  <div class="quiz-q" data-answer="1">
+    <p>What is negative transfer?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Overfitting caused by too many tasks.</button>
+      <button class="quiz-opt">A task performing worse in a shared model than in its own model, because shared parameters compromise between conflicting tasks.</button>
+      <button class="quiz-opt">Negative labels leaking between tasks.</button>
+      <button class="quiz-opt">Gradients becoming negative.</button>
+    </div>
+    <div class="quiz-why">It is the cost of sharing. Detect it by comparing each head with a single-task baseline.</div>
+  </div>
+  <div class="quiz-q" data-answer="3">
+    <p>In MMoE, what lets two conflicting tasks stop interfering?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Separate input features per task.</button>
+      <button class="quiz-opt">Separate optimisers.</button>
+      <button class="quiz-opt">Larger experts.</button>
+      <button class="quiz-opt">Per-task gates that can learn to weight different experts.</button>
+    </div>
+    <div class="quiz-why">The gates decide sharing, and they decide it per input.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>What does PLE add over MMoE?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Task-specific experts next to shared ones, so each task keeps private capacity, plus stacked extraction layers.</button>
+      <button class="quiz-opt">A single gate shared by all tasks.</button>
+      <button class="quiz-opt">Attention over the user's history.</button>
+      <button class="quiz-opt">Separate embeddings per task.</button>
+    </div>
+    <div class="quiz-why">Explicitly private experts protect against gate collapse and negative transfer.</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Ma et al. <a href="https://dl.acm.org/doi/10.1145/3219819.3220007" target="_blank" rel="noopener">Modeling Task Relationships in Multi-task Learning with Multi-gate Mixture-of-Experts</a>. KDD 2018.</li>
+    <li>Tang, Liu, Zhao, Gong. <a href="https://dl.acm.org/doi/10.1145/3383313.3412236" target="_blank" rel="noopener">Progressive Layered Extraction (PLE): A Novel Multi-Task Learning Model for Personalized Recommendations</a>. RecSys 2020.</li>
+    <li>Zhao et al. <a href="https://dl.acm.org/doi/10.1145/3298689.3346997" target="_blank" rel="noopener">Recommending What Video to Watch Next: A Multitask Ranking System</a>. RecSys 2019.</li>
+    <li>Caruana. <a href="https://link.springer.com/article/10.1023/A:1007379606734" target="_blank" rel="noopener">Multitask Learning</a>. Machine Learning 1997.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="../assets/data/yambda.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

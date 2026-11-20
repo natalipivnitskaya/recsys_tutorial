@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESMM and conditional targets</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m4-2">
+<article class="page">
+<h1>ESMM and conditional targets</h1>
+<p class="lede">Some engagements can only happen after others: you can't buy what you didn't click, or like a track you didn't play. Modelling the later step naively trains on a biased slice of the data. ESMM fixes this with a single multiplication.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>what sample selection bias is in post-click conversion modelling;</li>
+    <li>how ESMM trains the conditional model over the entire impression space;</li>
+    <li>how to recognise conditional targets in other domains.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>The funnel inside one impression</h2>
+<p>In e-commerce an impression leads to a click with probability pCTR, and a click leads to a purchase with probability pCVR. What the business needs at ranking time is the probability that an <em>impression</em> leads to a purchase:</p>
+$$\underbrace{p(\text{click} \wedge \text{buy} \mid x)}_{\text{pCTCVR}} = \underbrace{p(\text{click} \mid x)}_{\text{pCTR}} \cdot \underbrace{p(\text{buy} \mid \text{click}, x)}_{\text{pCVR}}$$
+<p>The obvious approach trains a CVR model on clicked impressions only, since that is where the purchase label exists. That causes two problems.</p>
+<ul>
+  <li><strong>Sample selection bias.</strong> The CVR model is trained on clicked items but applied to <em>every</em> candidate at serving time. Clicked items are a skewed sample: more attractive images, lower prices. The model never sees the population it is used on.</li>
+  <li><strong>Data sparsity.</strong> Clicks are a few percent of impressions, so the CVR model gets a few percent of the data, for an even rarer label.</li>
+</ul>
+
+<h2>ESMM: learn the conditional through the product</h2>
+<p>The Entire Space Multi-task Model (Ma et al., 2018, Alibaba) never trains pCVR directly. It has two towers, pCTR and pCVR, sharing embeddings, and it supervises two quantities that are defined on <strong>all impressions</strong>:</p>
+$$\mathcal{L} = \sum_{\text{impressions}} \ell\big(y_{\text{click}},\ \text{pCTR}\big) + \ell\big(y_{\text{click}} \cdot y_{\text{buy}},\ \text{pCTR} \cdot \text{pCVR}\big)$$
+<p>Both labels exist for every impression: not clicked means click = 0 and click∧buy = 0. pCVR is learned implicitly as the factor that makes the product right. The CVR tower is now trained, through the product, on the same space it serves on, and it borrows embeddings from the data-rich click task.</p>
+
+<div class="code" data-src="ESMM loss (PyTorch)">
+<pre><code class="language-python">def esmm_loss(ctr_logit, cvr_logit, clicked, bought):
+    """All tensors over every impression; bought is 0 whenever clicked is 0."""
+    p_ctr = torch.sigmoid(ctr_logit)
+    p_ctcvr = p_ctr * torch.sigmoid(cvr_logit)
+    loss_ctr = F.binary_cross_entropy(p_ctr, clicked.float())
+    loss_ctcvr = F.binary_cross_entropy(p_ctcvr.clamp(1e-7, 1 - 1e-7), (clicked * bought).float())
+    return loss_ctr + loss_ctcvr</code></pre>
+</div>
+
+<div class="callout catch">
+  <div class="callout-title">The catch</div>
+  <p>ESMM's pCVR is only identified through the product, and with very small pCTR the gradient reaching the CVR tower is small. Follow-up work such as ESCM² argues that ESMM's pCVR is itself biased and adds counterfactual regularisers (inverse-propensity or doubly-robust terms). For ranking by pCTCVR, the quantity you usually need, plain ESMM is a robust default.</p>
+</div>
+
+<h2>Conditional targets elsewhere</h2>
+<p>Once you look for the pattern, it is everywhere:</p>
+<table>
+  <thead><tr><th>Domain</th><th>Gate event</th><th>Conditional event</th></tr></thead>
+  <tbody>
+    <tr><td>E-commerce</td><td>click</td><td>add to cart, purchase</td></tr>
+    <tr><td>Video</td><td>start playback</td><td>watch to end, like, share</td></tr>
+    <tr><td>Music</td><td>play</td><td>like, add to playlist</td></tr>
+    <tr><td>Jobs</td><td>apply</td><td>interview, hire</td></tr>
+    <tr><td>Ads</td><td>click</td><td>install, in-app purchase</td></tr>
+  </tbody>
+</table>
+<p>In each case, decide whether the product needs the <em>conditional</em> probability or the <em>joint</em> one, and train on the space where the label is defined for every row.</p>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>In the ranking data every row is already a listen, the gate event, so the like head is trained on exactly the space it serves on: neighbouring listens. There is no selection bias to fix within the experiment. It would appear as soon as the ranker scored candidates the user hasn't started yet, where "like given played" and "played" become separate factors, as in ESMM.</p>
+</div>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>When one engagement can only follow another, model the chain. Supervise quantities defined over all impressions (pCTR and pCTCVR) and let the conditional emerge as a factor. Never train a conditional model only on the gated subset and then apply it to everything.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Two questions.</p>
+  <div class="quiz-q" data-answer="2">
+    <p>A CVR model is trained only on clicked impressions and applied to all candidates. What is the main problem?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">It is too slow.</button>
+      <button class="quiz-opt">It overfits to purchases.</button>
+      <button class="quiz-opt">Sample selection bias: it is trained on a skewed subset (clicked items) and applied to a population it never saw.</button>
+      <button class="quiz-opt">It can't be calibrated.</button>
+    </div>
+    <div class="quiz-why">Also data sparsity, but the distribution mismatch is the deeper issue.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>For an impression that was not clicked, what are ESMM's two training labels?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">click = 0 and click∧buy = 0. Both are defined, so the row is used.</button>
+      <button class="quiz-opt">click = 0, and the purchase label is missing, so the row is dropped for the CVR tower.</button>
+      <button class="quiz-opt">click = 0 and buy = 1.</button>
+      <button class="quiz-opt">No labels; ESMM uses clicked rows only.</button>
+    </div>
+    <div class="quiz-why">That's the "entire space" in the name: every impression contributes to both supervised outputs.</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Ma et al. <a href="https://arxiv.org/abs/1804.07931" target="_blank" rel="noopener">Entire Space Multi-Task Model: An Effective Approach for Estimating Post-Click Conversion Rate</a>. SIGIR 2018.</li>
+    <li>Wang et al. <a href="https://arxiv.org/abs/2204.05125" target="_blank" rel="noopener">ESCM²: Entire Space Counterfactual Multi-Task Model for Post-Click Conversion Rate Estimation</a>. SIGIR 2022.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

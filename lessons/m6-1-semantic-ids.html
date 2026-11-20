@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Semantic IDs: RQ-VAE and residual k-means</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m6-1">
+<article class="page">
+<h1>Semantic IDs: RQ-VAE and residual k-means</h1>
+<p class="lede">An item id like 4,817,203 says nothing about the item. A semantic ID describes it with a short sequence of codes, such as (12, 201, 7), where items that share a prefix are similar. That one change lets models share what they learn across similar items, handle new items, and even generate recommendations token by token.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>what makes a code "semantic": coarse-to-fine, with shared prefixes for similar items;</li>
+    <li>how residual quantisation builds the codes, with k-means or an RQ-VAE;</li>
+    <li>collisions, codebook sizes and the choice of source embeddings.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>The problem with random ids</h2>
+<p>Every model so far gives each item its own embedding row. Rows don't share anything: what the model learns about one jazz track doesn't help another, and a track uploaded today has an untrained row. The table also grows with the catalog, and the softmax over it is the cost problem from Module 2.</p>
+<p>A semantic ID replaces the single random id with a <strong>tuple of codes</strong> \((c_1, c_2, \dots, c_L)\), each from a small codebook (say 256 values). The first code is a coarse cluster, and each next code refines it. With 3 levels of 256 there are 16.7 million possible codes, enough for a large catalog, from only 768 code values in total.</p>
+
+<h2>Residual quantisation</h2>
+<p>Start from an embedding per item: content (audio, text, image) or collaborative (learned from behaviour). Then:</p>
+<ol>
+  <li>Cluster the embeddings into \(K\) centroids. Each item's first code \(c_1\) is its nearest centroid.</li>
+  <li>Subtract that centroid: the <strong>residual</strong> is what the first level failed to explain.</li>
+  <li>Cluster the residuals into \(K\) new centroids to get \(c_2\). Subtract again, and repeat for each level.</li>
+</ol>
+<p>An item is approximated by the sum of its centroids, \(\mathbf{x} \approx \mathbf{C}_1[c_1] + \mathbf{C}_2[c_2] + \dots\), and each level shrinks the approximation error.</p>
+
+<div data-widget="rkmeans"></div>
+
+<p>Click around. Items with the same colour share \(c_1\). In "Levels 1 + 2", each item's reconstruction moves from its coarse centroid toward its true position, and the error drops sharply. Increase the codebook size: the number of distinct codes grows, but with many more items than codes, several items still share each code. Those collisions are the reason real systems add a final level.</p>
+
+<div class="code" data-src="src/recsys/semantic_ids/quantize.py" data-href="$REPO/blob/main/src/recsys/semantic_ids/quantize.py">
+<pre><code class="language-python">def residual_kmeans(embeddings, levels=3, codebook_size=256, iters=30, normalize=True, seed=0):
+    x = embeddings.float()
+    if normalize:
+        x = torch.nn.functional.normalize(x, dim=1)
+    residual = x.clone()
+    codes, errors = [], []
+    for level in range(levels):
+        centroids = kmeans(residual, codebook_size, iters=iters, seed=seed + level)
+        assign = assign_clusters(residual, centroids)
+        residual = residual - centroids[assign]              # what this level didn't explain
+        codes.append(assign)
+        errors.append(float((residual ** 2).sum(1).mean()))
+
+    codes = torch.stack(codes, dim=1).cpu()
+    dedup = torch.from_numpy(duplicate_rank(codes.numpy()))   # 0, 1, 2, ... among identical codes
+    codes = torch.cat([codes, dedup.unsqueeze(1)], dim=1)
+    ...</code></pre>
+</div>
+
+<h2>RQ-VAE: learning the quantiser</h2>
+<p>Residual k-means quantises fixed embeddings. An <strong>RQ-VAE</strong> learns the embedding and the codebooks together: an encoder maps the item's features to a latent, residual quantisation turns it into codes, and a decoder must reconstruct the features from the summed centroids. It is trained with reconstruction and commitment losses. TIGER (Rajput et al., 2023) and YouTube's semantic-ID ranking work (Singh et al., 2024) use RQ-VAE. It handles codebook collapse (unused codes) better and can shape the latent for quantisation. Residual k-means is simpler, deterministic given a seed, and a strong baseline.</p>
+
+<h2>Collisions</h2>
+<p>Two near-identical items, such as a song and its remaster, can land on the same code. The usual fix appends one more level that just numbers the duplicates, 0, 1, 2…, so every full code is unique. It is meaningless semantically, but it makes codes usable as identifiers.</p>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>Codes were built from the pretrained <b>audio embeddings</b> of 157K tracks: 3 levels of 256, k-means++ initialisation, 30 Lloyd iterations, about 10 seconds on a laptop GPU. The result had about 106–107K distinct 3-level codes. About <b>46% of tracks shared</b> their code with at least one other track, and the largest group held about 200 tracks, so a fourth deduplication level was needed.</p>
+  <p>Two caveats emerged. First, k-means on the Apple GPU was not bit-for-bit reproducible, so each run got slightly different codes. Second, and more important: <b>content codes inherit content's weakness</b>. Lesson 1.4 showed that sounding alike is not being liked by the same people, and the next two lessons show that codes built from audio carry the same limitation.</p>
+</div>
+
+<h2>Which embeddings to quantise?</h2>
+<ul>
+  <li><strong>Content embeddings</strong> exist for brand-new items, so the codes work for cold start. They may not reflect what drives engagement.</li>
+  <li><strong>Collaborative embeddings</strong> (from a trained two-tower or sequential model) reflect behaviour, but don't exist for new items.</li>
+  <li><strong>Hybrids</strong>: train the embedding to reconstruct content while also predicting behaviour, or align content embeddings with collaborative ones before quantising. Recent industrial systems mostly go this way.</li>
+</ul>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Semantic IDs are residual-quantised embeddings: coarse to fine, with shared prefixes for similar items. Residual k-means is a fine start. Add a deduplication level, check collision statistics, and choose the source embedding by what you need: content for cold start, behaviour for accuracy.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions.</p>
+  <div class="quiz-q" data-answer="2">
+    <p>What does the second level of residual k-means cluster?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">The original embeddings again, with a different seed.</button>
+      <button class="quiz-opt">The first-level centroids.</button>
+      <button class="quiz-opt">The residuals: each embedding minus its first-level centroid.</button>
+      <button class="quiz-opt">Items within one first-level cluster only.</button>
+    </div>
+    <div class="quiz-why">One codebook is shared across all first-level clusters, which is what keeps the number of parameters small.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>Why do semantic IDs need a deduplication level?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Near-identical items can get the same code, and an identifier must be unique, so duplicates are numbered 0, 1, 2…</button>
+      <button class="quiz-opt">To make codes longer for accuracy.</button>
+      <button class="quiz-opt">To encode popularity.</button>
+      <button class="quiz-opt">Because k-means is random.</button>
+    </div>
+    <div class="quiz-why">On Yambda, 46% of tracks shared their 3-level code with another track.</div>
+  </div>
+  <div class="quiz-q" data-answer="3">
+    <p>A product needs good recommendations for items uploaded in the last hour. Which embeddings should the codes come from?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">A trained two-tower item table.</button>
+      <button class="quiz-opt">ALS item factors.</button>
+      <button class="quiz-opt">Item2Vec.</button>
+      <button class="quiz-opt">Content embeddings, or a hybrid with a content encoder, since behaviour-based vectors don't exist yet for new items.</button>
+    </div>
+    <div class="quiz-why">Cold-start coverage is the main argument for content-based codes.</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Rajput et al. <a href="https://arxiv.org/abs/2305.05065" target="_blank" rel="noopener">Recommender Systems with Generative Retrieval (TIGER)</a>. NeurIPS 2023.</li>
+    <li>Singh et al. <a href="https://arxiv.org/abs/2306.08121" target="_blank" rel="noopener">Better Generalization with Semantic IDs: A Case Study in Ranking for Recommendations</a>. RecSys 2024.</li>
+    <li>Lee et al. <a href="https://arxiv.org/abs/2203.01941" target="_blank" rel="noopener">Autoregressive Image Generation using Residual Quantization (RQ-VAE)</a>. CVPR 2022.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

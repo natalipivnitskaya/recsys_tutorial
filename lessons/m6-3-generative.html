@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Generative retrieval</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m6-3">
+<article class="page">
+<h1>Generative retrieval</h1>
+<p class="lede">If every item is a short sequence of codes, retrieval can work like a language model: generate the next item's code one token at a time. There is no item table to score and no ANN index, only a small softmax per level and a beam search. This lesson covers how it works, what it costs, and what it achieved on real data.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>how TIGER-style models factor \(p(\text{item})\) into per-level code predictions;</li>
+    <li>constrained beam search over a trie of valid codes;</li>
+    <li>the trade-offs against dense retrieval, with measured numbers.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>Predicting an item token by token</h2>
+<p>With codes \((c_1, \dots, c_L)\), the probability of an item factorises by the chain rule:</p>
+$$\log p(i \mid u) = \sum_{l=1}^{L} \log p\big(c_l(i) \mid u,\ c_{\lt l}(i)\big)$$
+<p>A sequence model encodes the user's history (itself written as codes), and a small decoder predicts \(c_1\), then \(c_2\) given \(c_1\), and so on. Each step is a <strong>full softmax over a codebook of 256</strong>, so the extreme-classification problem from Module 2 disappears. There is no sampling and no logQ correction. TIGER (Rajput et al., 2023) introduced this for recommendation, building on generative document retrieval (DSI) in search.</p>
+
+<div class="code" data-src="src/recsys/semantic_ids/models.py" data-href="$REPO/blob/main/src/recsys/semantic_ids/models.py">
+<pre><code class="language-python">def compute_loss(self, hidden, mask, target_codes):
+    """hidden (B, S, D), mask (B, S), target_codes (B, S, L): next item's code at every position."""
+    state, loss = hidden, hidden.new_zeros(())
+    for level in range(self.num_levels):
+        logits = self.level_logits(state, level)                    # (B, S, codebook_size)
+        nll = F.cross_entropy(logits.flatten(0, 1), target_codes[..., level].flatten(), reduction="none")
+        loss = loss + (nll.view_as(mask) * mask).sum() / mask.sum()
+        state = state + self.code_embeddings[level](target_codes[..., level])   # teacher forcing
+    return loss</code></pre>
+</div>
+
+<h2>Decoding: constrained beam search</h2>
+<p>To recommend 100 items, you need the 100 most probable <em>valid</em> codes. Most code tuples belong to no item, so the decoder must be restricted to prefixes that exist: a trie of real codes. Beam search keeps the best \(B\) partial codes at each level, expands each with every valid next code, and keeps the best \(B\) again.</p>
+
+<div data-widget="beam"></div>
+
+<p>Try beam width 1, then 3, then 6. With a narrow beam, an item whose first code was only moderately likely can be pruned at step 1, even if its second code is very likely: the readout shows exact top items the beam missed. Wider beams find more of the true top but cost more. This approximation is where generative retrieval differs most from exact scoring.</p>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>A generative model read the history as code embeddings only and predicted the next track's code level by level, decoding with a constrained beam of 100. It reached Recall@100 <b>0.058</b>, about twice the codes-only embedding model (0.030) built from the same codes, with only <b>264K parameters</b>, roughly 40× fewer than models with per-track vectors. It trained in under a minute per epoch.</p>
+  <p>It is still less than half of the plain Transformer (0.122), and it levelled off after about 10 epochs. Possible reasons, not yet tested: the codes come from audio rather than behaviour, the decoder is small, and the model has no per-track inputs. The same codes limited the embedding approach in the previous lesson.</p>
+</div>
+
+<div data-widget="yambdaMap" data-highlight="generative,transformer,sid,toppop"></div>
+
+<h2>Trade-offs</h2>
+<table>
+  <thead><tr><th></th><th>Dense retrieval (two-tower + ANN)</th><th>Generative retrieval</th></tr></thead>
+  <tbody>
+    <tr><td>Output layer</td><td>item table, grows with catalog</td><td>a few small codebooks</td></tr>
+    <tr><td>Training loss</td><td>sampled softmax + logQ</td><td>exact softmax per level</td></tr>
+    <tr><td>Serving</td><td>one encoder pass + ANN lookup</td><td>encoder + \(L\) decoder steps × beam</td></tr>
+    <tr><td>New items</td><td>need a vector (content tower)</td><td>work if they get a code</td></tr>
+    <tr><td>Quality depends on</td><td>embedding quality, ANN recall</td><td>code quality, beam width</td></tr>
+  </tbody>
+</table>
+<p>In production the approach is gaining ground as one source among several (TIGER-style retrieval), and as the core of end-to-end generative recommenders such as Kuaishou's OneRec, which replaces the retrieve-then-rank cascade with a single model that generates item codes. The papers are consistent on one point: <strong>the codes are the model's vocabulary</strong>. Their quality, and what they encode, sets the ceiling.</p>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Generative retrieval swaps the large item softmax for a few small ones and a beam search. It is compact and cold-start friendly, but its quality is bounded by the codes and the beam. Start it as an extra retrieval source, built on behaviour-aware codes, and compare it against a strong dense retriever.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Three questions.</p>
+  <div class="quiz-q" data-answer="3">
+    <p>Why doesn't generative retrieval need negative sampling or logQ correction?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">It uses BCE.</button>
+      <button class="quiz-opt">It has no popularity bias.</button>
+      <button class="quiz-opt">It only predicts the first code.</button>
+      <button class="quiz-opt">Each level is a full softmax over a small codebook (e.g. 256), so the exact normaliser is cheap.</button>
+    </div>
+    <div class="quiz-why">Sampling existed to avoid a softmax over millions of items. The factorisation removes that need.</div>
+  </div>
+  <div class="quiz-q" data-answer="0">
+    <p>Why must beam search be constrained to a trie of valid codes?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Most code tuples belong to no item. Unconstrained decoding would waste beam slots on codes that can't be recommended.</button>
+      <button class="quiz-opt">To make decoding deterministic.</button>
+      <button class="quiz-opt">To enforce diversity.</button>
+      <button class="quiz-opt">Because the codebooks overlap.</button>
+    </div>
+    <div class="quiz-why">With 16.7M possible 3-level codes and about 107K used on Yambda, almost every tuple is invalid.</div>
+  </div>
+  <div class="quiz-q" data-answer="1">
+    <p>The generative model on Yambda used 40× fewer parameters but reached half the recall of the plain Transformer. What is the most promising next experiment?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">A narrower beam.</button>
+      <button class="quiz-opt">Codes built from behavioural embeddings, plus a larger decoder.</button>
+      <button class="quiz-opt">Removing the trie constraint.</button>
+      <button class="quiz-opt">Training with BPR.</button>
+    </div>
+    <div class="quiz-why">The codes set the ceiling. Audio codes merge tracks that users treat differently.</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Rajput et al. <a href="https://arxiv.org/abs/2305.05065" target="_blank" rel="noopener">Recommender Systems with Generative Retrieval (TIGER)</a>. NeurIPS 2023.</li>
+    <li>Tay et al. <a href="https://arxiv.org/abs/2202.06991" target="_blank" rel="noopener">Transformer Memory as a Differentiable Search Index (DSI)</a>. NeurIPS 2022.</li>
+    <li>Deng et al. <a href="https://arxiv.org/abs/2502.18965" target="_blank" rel="noopener">OneRec: Unifying Retrieve and Rank with Generative Recommender and Iterative Preference Alignment</a>. 2025.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="../assets/data/yambda.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

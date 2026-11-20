@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HSTU and scaling laws</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m5-4">
+<article class="page">
+<h1>HSTU and scaling laws</h1>
+<p class="lede">For years, recommendation models didn't get better just by getting bigger: more parameters meant bigger embedding tables, not smarter models. Meta's generative recommenders changed that. They treat a user's whole action stream as a sequence and show quality improving steadily with compute, as language models do.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>the "generative recommender" reframing: one sequence model for retrieval and ranking;</li>
+    <li>what HSTU changes in the Transformer block, and why;</li>
+    <li>what scaling laws mean for recommendation, and their practical limits.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>Recommendation as sequential transduction</h2>
+<p>Classic rankers (Module 3) are deep learning recommendation models (DLRMs): hundreds of hand-engineered features, many of them counters summarising the user's history, fed into an interaction network. Zhai et al. (2024) propose dropping most of those features and feeding the <strong>raw chronological stream of user actions</strong> to one sequence model: items consumed, actions taken (click, like, skip), with timestamps. The same model serves two jobs:</p>
+<ul>
+  <li><strong>Retrieval</strong>: predict the next item the user will engage with, as in SASRec.</li>
+  <li><strong>Ranking</strong>: interleave candidate items with the history and predict the action the user will take on each.</li>
+</ul>
+<p>Counters such as "user's plays of this artist in the last week" are then things the model can work out from the raw stream itself, instead of features someone engineered.</p>
+
+<h2>What HSTU changes</h2>
+<p>The Hierarchical Sequential Transduction Unit is a Transformer block adapted to recommendation data:</p>
+<ul>
+  <li><strong>Pointwise attention instead of softmax.</strong> Attention weights go through a SiLU nonlinearity and are not normalised to sum to one. In recommendation the <em>amount</em> of relevant history carries information (ten jazz plays versus one), and softmax normalisation would erase it. It also behaves better with a vocabulary that keeps changing.</li>
+  <li><strong>Gating instead of a separate MLP.</strong> One projection produces queries, keys, values and an elementwise gate. The attention output is multiplied by the gate, which gives feature interactions similar to DCN-style crosses inside the sequence model.</li>
+  <li><strong>Relative attention bias</strong> from both position and time gaps, since in action logs "how long ago" matters as much as "how many steps ago".</li>
+  <li><strong>Efficiency for very long sequences</strong>: kernels that exploit sparsity, stochastic sequence-length truncation during training, and an inference algorithm (M-FALCON) that scores many candidates against one encoded history at once.</li>
+</ul>
+
+<h2>Scaling</h2>
+<p>The paper reports that quality follows a <strong>power law in training compute across three orders of magnitude</strong>, which is the behaviour that made large language models predictable to invest in. Classic DLRMs plateaued as they grew in the same experiments. Deployed HSTU-based models reached 1.5 trillion parameters and improved online A/B metrics by 12.4% on the surfaces where they were launched.</p>
+
+<div class="callout catch">
+  <div class="callout-title">The catch</div>
+  <p>Scaling laws describe what happens with enormous data and infrastructure: billions of users' action streams, thousands of GPUs, custom kernels. At small scale the same architecture is a good sequence model, not a different kind of system. Many teams still get more value per unit of effort from features, losses and multi-task heads than from scaling.</p>
+</div>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>The project's Transformer is tiny by comparison (2 layers, d = 64, 100 likes of context) and still showed the qualitative pattern: it kept improving with more training long after the bag-of-items model would have stopped, from 0.107 at epoch 10 to 0.122 at epoch 20, with no plateau yet. Yambda's full 5-billion-event release is one of the few public datasets where scaling experiments of this kind are possible.</p>
+</div>
+
+<h2>Beyond HSTU</h2>
+<p>The generative framing has spread. Pinterest's PinnerFormer trains a user model on long action sequences for long-horizon objectives. Kuaishou's OneRec replaces the retrieval-and-ranking cascade with a single encoder-decoder that generates items as semantic-ID tokens, which leads directly to Module 6.</p>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Sequence models over raw action streams can replace much hand-built feature engineering and scale predictably, if you have the data and infrastructure. At smaller scale, borrow the ideas that transfer: time-aware attention biases, action-type tokens, and gating.</p>
+</div>
+
+<div class="callout interview">
+  <div class="callout-title">In the interview</div>
+  <p>Mention generative recommenders as the direction of travel, and be concrete about the trade-off: less feature engineering and better scaling, against heavy training and serving infrastructure. Don't propose a trillion-parameter model for a startup's catalog.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Two questions.</p>
+  <div class="quiz-q" data-answer="0">
+    <p>Why does HSTU use unnormalised (pointwise) attention instead of softmax?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Softmax normalisation hides how much relevant history there is, which is itself a strong signal in recommendation.</button>
+      <button class="quiz-opt">Softmax is too slow on GPUs.</button>
+      <button class="quiz-opt">Pointwise attention needs no keys.</button>
+      <button class="quiz-opt">Softmax can't be masked.</button>
+    </div>
+    <div class="quiz-why">With softmax, ten relevant past events and one relevant event can produce the same weighted average.</div>
+  </div>
+  <div class="quiz-q" data-answer="2">
+    <p>What does a "scaling law" claim in this context?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Bigger embedding tables always help.</button>
+      <button class="quiz-opt">Latency grows linearly with parameters.</button>
+      <button class="quiz-opt">Model quality improves predictably, as a power law, as training compute grows, so investing in scale has a forecastable return.</button>
+      <button class="quiz-opt">Any model can be scaled to a trillion parameters.</button>
+    </div>
+    <div class="quiz-why">The paper observed this for HSTU across three orders of magnitude, but not for classic DLRMs.</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Zhai et al. <a href="https://arxiv.org/abs/2402.17152" target="_blank" rel="noopener">Actions Speak Louder than Words: Trillion-Parameter Sequential Transducers for Generative Recommendations</a>. ICML 2024.</li>
+    <li>Pancha et al. <a href="https://arxiv.org/abs/2205.04507" target="_blank" rel="noopener">PinnerFormer: Sequence Modeling for User Representation at Pinterest</a>. KDD 2022.</li>
+    <li>Deng et al. <a href="https://arxiv.org/abs/2502.18965" target="_blank" rel="noopener">OneRec: Unifying Retrieve and Rank with Generative Recommender and Iterative Preference Alignment</a>. 2025.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

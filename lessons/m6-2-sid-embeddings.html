@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Codes as shared embeddings</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m6-2">
+<article class="page">
+<h1>Codes as shared embeddings</h1>
+<p class="lede">The least disruptive way to use semantic IDs is to keep your model and change only how item vectors are built: sum one embedding per code level. Similar items now share most of their parameters. On real data that sped up learning a lot, and it also showed exactly where content codes fall short.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>how to build item embeddings from code embeddings;</li>
+    <li>why sharing speeds up learning and helps tail and new items;</li>
+    <li>why codes alone weren't enough, and what fixes it.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>Summing code embeddings</h2>
+<p>Give each level \(l\) its own small table \(\mathbf{C}_l\) (256 rows each, plus the deduplication level). An item's vector is the sum of its code vectors, optionally plus a per-item vector:</p>
+$$\mathbf{E}_i = \mathbf{C}_1[c_1(i)] + \mathbf{C}_2[c_2(i)] + \mathbf{C}_3[c_3(i)] + \mathbf{C}_4[c_4(i)] \;\;\big(+\, \mathbf{V}[i]\big)$$
+<p>This module drops in wherever an <code>nn.Embedding</code> was: the input of the Transformer and the output table it scores against. Every gradient on item \(i\) now also updates \(\mathbf{C}_1[c_1(i)]\), which is shared with every item in the same coarse cluster. Learning about one track teaches the model about its neighbours.</p>
+
+<div class="code" data-src="src/recsys/semantic_ids/models.py" data-href="$REPO/blob/main/src/recsys/semantic_ids/models.py">
+<pre><code class="language-python">class SemanticIdEmbedding(nn.Module):
+    """E[i] = sum_l C_l[code_l(i)] (+ V[i] when use_item_ids), with the full table as .weight."""
+
+    def __init__(self, ids, embedding_dim, use_item_ids=True):
+        super().__init__()
+        offsets = torch.tensor([0] + ids.codebook_sizes[:-1]).cumsum(0)
+        self.register_buffer("flat_codes", ids.codes + offsets)      # one flat table for all levels
+        self.code_embeddings = nn.Embedding(sum(ids.codebook_sizes), embedding_dim)
+        self.item_embeddings = nn.Embedding(len(ids.codes), embedding_dim) if use_item_ids else None
+
+    def forward(self, item_ids):
+        out = self.code_embeddings(self.flat_codes[item_ids]).sum(-2)
+        if self.item_embeddings is not None:
+            out = out + self.item_embeddings(item_ids)
+        return out
+
+    @property
+    def weight(self):                                                  # the full item table, for scoring
+        return self.forward(torch.arange(len(self.flat_codes), device=self.flat_codes.device))</code></pre>
+</div>
+
+<h2>What sharing buys</h2>
+<div data-widget="yambdaEpochs"></div>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>Same Transformer, same loss, item table replaced by <b>semantic-ID embeddings + per-track vectors</b>:</p>
+  <ul>
+    <li><b>Epoch 1:</b> Recall@100 0.074 vs 0.030 for plain item ids, 2.5× better.</li>
+    <li><b>Epoch 5:</b> 0.111 vs 0.095. <b>Epoch 10:</b> 0.119 vs 0.107.</li>
+    <li><b>Epoch 20:</b> 0.128 vs 0.122, the best retrieval result in the project, 5% above the plain Transformer with about the same number of parameters.</li>
+  </ul>
+  <p>Most of the benefit is <em>speed of learning</em>. The semantic-ID model levelled off between epochs 15 and 20 (0.1279 → 0.1284) while the plain model was still climbing, so longer training may close part of the final gap.</p>
+</div>
+
+<h2>Codes alone</h2>
+<p>Drop the per-item vector \(\mathbf{V}[i]\) and every item is described only by its codes. That is tempting: no table that grows with the catalog, and new items work immediately.</p>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>Codes-only embeddings <b>stalled at Recall 0.030</b>, TopPop level, with coverage 0.63. Two reasons. First, tracks sharing a 3-level code get almost the same vector, since the deduplication level is arbitrary, and 46% of tracks share a code. Second, the codes came from <b>audio</b>, which carries little of what drives likes. It is the same lesson as content item-to-item in lesson 1.4.</p>
+</div>
+
+<p>The per-item vector lets each track keep its own behavioural identity, while the codes give it a head start and pass on what similar tracks have taught the model. That combination is what YouTube found for ranking too: semantic-ID features improved generalisation on new and long-tail items without hurting overall quality (Singh et al., 2024).</p>
+
+<h2>Variations</h2>
+<ul>
+  <li><strong>Prefix n-grams.</strong> Embed prefixes, \((c_1)\), \((c_1, c_2)\), \((c_1, c_2, c_3)\), instead of separate levels, so level 2's vector depends on its parent cluster. Singh et al. found SentencePiece-style learned code tokenisation worked better still.</li>
+  <li><strong>Hashing the long tail.</strong> Keep per-item vectors for head items and codes only for the tail, which bounds memory with little accuracy loss.</li>
+  <li><strong>Behavioural codes.</strong> Build the codes from a trained collaborative embedding so that shared prefixes mean "liked by similar people". The obvious next experiment for Yambda.</li>
+</ul>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>Semantic-ID embeddings are a cheap upgrade to any item table: sum code embeddings and keep a per-item vector. Expect faster learning and better tail and cold-start behaviour. Don't drop per-item vectors unless the codes are built from behaviour and are nearly unique.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Two questions.</p>
+  <div class="quiz-q" data-answer="1">
+    <p>Why did semantic-ID embeddings help most in the first epochs?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">They have more parameters.</button>
+      <button class="quiz-opt">Shared code vectors receive gradient from every item in the cluster, so each track starts with what similar tracks have taught, before its own vector is trained.</button>
+      <button class="quiz-opt">They use a different loss.</button>
+      <button class="quiz-opt">They skip the logQ correction.</button>
+    </div>
+    <div class="quiz-why">Sharing is a strong prior. It matters most when per-item data is still scarce, early in training or for tail items.</div>
+  </div>
+  <div class="quiz-q" data-answer="2">
+    <p>Codes-only embeddings from audio scored at TopPop level. Which change is most likely to help while keeping codes-only?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">More epochs.</button>
+      <button class="quiz-opt">A larger embedding dimension.</button>
+      <button class="quiz-opt">Codes built from behavioural (collaborative) embeddings, with more levels or larger codebooks to reduce shared codes.</button>
+      <button class="quiz-opt">Removing the deduplication level.</button>
+    </div>
+    <div class="quiz-why">The bottleneck is what the codes encode and how many items they merge, not training length.</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Singh et al. <a href="https://arxiv.org/abs/2306.08121" target="_blank" rel="noopener">Better Generalization with Semantic IDs: A Case Study in Ranking for Recommendations</a>. RecSys 2024.</li>
+    <li>Rajput et al. <a href="https://arxiv.org/abs/2305.05065" target="_blank" rel="noopener">Recommender Systems with Generative Retrieval (TIGER)</a>. NeurIPS 2023.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

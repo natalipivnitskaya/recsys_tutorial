@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Why order matters</title>
+<script>try{const t=JSON.parse(localStorage.getItem("recsys.theme"));if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;650;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="../assets/css/course.css">
+</head>
+<body data-root="../" data-page="m5-1">
+<article class="page">
+<h1>Why order matters</h1>
+<p class="lede">A bag-of-items user tower treats "jazz, then metal, then metal, then metal" the same as "metal, metal, metal, then jazz". People don't. Sequential recommenders read the history in order, and that turns out to matter a lot, once they are trained long enough.</p>
+
+<div class="objectives">
+  <h2>You will learn</h2>
+  <ul>
+    <li>what a bag of items throws away: recency, transitions and intent shifts;</li>
+    <li>the arc from Markov chains to RNNs to Transformers;</li>
+    <li>what changed on real data when the user tower started reading order.</li>
+  </ul>
+</div>
+
+<div class="prose">
+<h2>What a bag throws away</h2>
+<p>The user vector \(\sum_t \mathbf{e}_{i_t}\) from Module 2 is permutation-invariant. Three kinds of signal are lost:</p>
+<ul>
+  <li><strong>Recency.</strong> What you did ten minutes ago predicts the next action far better than what you did last year. Time decay (lesson 1.2) patches this by hand.</li>
+  <li><strong>Transitions.</strong> Some items follow others: episode 2 after episode 1, a phone case after a phone, a slow song after a party set ends.</li>
+  <li><strong>Intent shifts.</strong> A session can change direction: browsing for yourself, then for a gift. Only an order-aware model sees that the recent part of the history describes a different intent.</li>
+</ul>
+
+<h2>A brief history</h2>
+<table>
+  <thead><tr><th>Approach</th><th>Idea</th><th>Limit</th></tr></thead>
+  <tbody>
+    <tr><td>Markov chains, FPMC (2010)</td><td>next item depends on the last item (plus MF for long-term taste)</td><td>only one step of memory</td></tr>
+    <tr><td>GRU4Rec (2016)</td><td>a recurrent network over the session</td><td>sequential computation, long-range memory fades</td></tr>
+    <tr><td>Caser (2018)</td><td>convolutions over the embedding matrix of recent items</td><td>fixed receptive field</td></tr>
+    <tr><td>SASRec (2018)</td><td>causal self-attention, as in GPT</td><td>quadratic in sequence length</td></tr>
+    <tr><td>BERT4Rec (2019)</td><td>bidirectional attention with a cloze objective</td><td>training mismatch with next-item serving</td></tr>
+    <tr><td>HSTU and generative recommenders (2024)</td><td>attention built for recommendation data, scaled to trillions of parameters</td><td>infrastructure</td></tr>
+  </tbody>
+</table>
+<p>The Transformer won for the same reasons it won in language. Attention lets any position look at any other directly, training is parallel across positions, and depth adds capacity predictably. The next three lessons cover SASRec, BERT4Rec and HSTU.</p>
+
+<h2>Order on real data</h2>
+
+<div class="callout yambda">
+  <div class="callout-title">On Yambda</div>
+  <p>The same likes data, the same 64-dim item table, the same logQ-corrected sampled softmax. The only change was replacing the bag-of-items user tower with a 2-layer causal Transformer over the last 100 likes.</p>
+  <ul>
+    <li><b>After 1 epoch</b>, the Transformer reached Recall@100 0.030, no better than TopPop and far below the bag of items (0.108).</li>
+    <li><b>Around epoch 10</b> it caught up (0.107).</li>
+    <li><b>At epoch 20</b> it reached 0.122: 13% above the best two-tower model and 25% above ALS, and still improving.</li>
+  </ul>
+  <p>The caveat is compute. The bag of items had one epoch, the Transformer twenty. A 20-epoch bag-of-items run is the obvious control and hasn't been run yet. Still, the curve shape is the lesson: sequence models need much longer training before order pays off.</p>
+</div>
+
+<div data-widget="yambdaEpochs" data-series="0"></div>
+
+<p>Coverage told the same story from the other side. It rose steadily from 0.01 after epoch 1 to 0.36 after epoch 20. The model starts by recommending popular tracks, the easiest thing to learn, and learns the long tail later.</p>
+
+<div class="callout takeaway">
+  <div class="callout-title">Practical takeaway</div>
+  <p>When behaviour has sequence structure (sessions, binges, journeys), an order-aware user tower is worth it. Budget for longer training than a bag-of-items model, and compare at matched compute before declaring a win.</p>
+</div>
+</div>
+
+<section class="check">
+  <h2>Check yourself</h2>
+  <p>Two questions.</p>
+  <div class="quiz-q" data-answer="2">
+    <p>The Transformer was far behind the bag of items after one epoch. What is the most reasonable reading?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Transformers are worse for recommendations.</button>
+      <button class="quiz-opt">The implementation is broken.</button>
+      <button class="quiz-opt">It has more to learn (positions, attention, deeper layers) and needs more epochs. Compare at matched compute and at convergence.</button>
+      <button class="quiz-opt">The bag of items overfits.</button>
+    </div>
+    <div class="quiz-why">It overtook the bag of items by epoch 20. Judging after one epoch would have been the wrong call.</div>
+  </div>
+  <div class="quiz-q" data-answer="1">
+    <p>Which signal can a bag-of-items user vector <em>not</em> represent, even with time-decay weights?</p>
+    <div class="quiz-opts">
+      <button class="quiz-opt">Which items the user liked.</button>
+      <button class="quiz-opt">Transitions, such as "after B usually comes C", which depend on the order of pairs.</button>
+      <button class="quiz-opt">How many items the user liked.</button>
+      <button class="quiz-opt">The user's favourite genre.</button>
+    </div>
+    <div class="quiz-why">Decay weights encode recency but still sum items independently. Interactions between positions need a sequence model.</div>
+  </div>
+</section>
+
+<section class="prose sources">
+  <h2>Sources and further reading</h2>
+  <ul>
+    <li>Rendle, Freudenthaler, Schmidt-Thieme. <a href="https://dl.acm.org/doi/10.1145/1772690.1772773" target="_blank" rel="noopener">Factorizing Personalized Markov Chains for Next-Basket Recommendation</a>. WWW 2010.</li>
+    <li>Hidasi et al. <a href="https://arxiv.org/abs/1511.06939" target="_blank" rel="noopener">Session-based Recommendations with Recurrent Neural Networks (GRU4Rec)</a>. ICLR 2016.</li>
+    <li>Tang, Wang. <a href="https://arxiv.org/abs/1809.07426" target="_blank" rel="noopener">Personalized Top-N Sequential Recommendation via Convolutional Sequence Embedding (Caser)</a>. WSDM 2018.</li>
+  </ul>
+</section>
+</article>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script defer src="../assets/js/widgets.js"></script>
+<script defer src="../assets/js/course.js"></script>
+</body>
+</html>

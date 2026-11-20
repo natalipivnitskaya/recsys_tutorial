@@ -1180,4 +1180,385 @@ window.Widgets = window.Widgets || {};
       });
     }
   };
+
+  /* ======================================================================
+   * M4.3 Gradient conflict between two tasks
+   * ==================================================================== */
+  W.gradConflict = node => {
+    const body = frame(node, "Explore", "Two tasks, one shared update");
+    let mode = "sum";
+    const controls = document.createElement("div");
+    controls.className = "w-controls";
+    const angle = slider("Angle between task gradients", { min: 0, max: 180, step: 1, value: 120, fmt: v => `${v}°` });
+    const ratio = slider("Gradient size, like ÷ full play", { min: -1, max: 1, step: 0.05, value: 0.6, fmt: v => `${(10 ** v).toFixed(2)}×` });
+    controls.append(angle.wrap, ratio.wrap, seg([["sum", "Sum"], ["norm", "Equal norms"], ["pcgrad", "PCGrad"]], mode, k => { mode = k; render(); }));
+    const S = 220;
+    const chart = svg("svg", { viewBox: `${-S} ${-S} ${2 * S} ${2 * S}`, class: "w-svg", role: "img", "aria-label": "Two task gradients and the combined update", style: "max-width:420px;margin:0 auto" });
+    const legend = document.createElement("div");
+    legend.className = "widget-note";
+    legend.innerHTML = `<span style="color:var(--s1)">━</span> full-play gradient &nbsp; <span style="color:var(--s2)">━</span> like gradient &nbsp; <span style="color:var(--ink)">━</span> combined step direction`;
+    const r = readout([["a", "full-play loss"], ["b", "like loss"], ["cos", "cosine between tasks"]]);
+    body.append(controls, chart, legend, r.box);
+
+    function arrow(x, y, color, width) {
+      const g = svg("g", {}, chart);
+      svg("line", { x1: 0, y1: 0, x2: x, y2: y, stroke: color, "stroke-width": width, "stroke-linecap": "round" }, g);
+      const len = Math.hypot(x, y) || 1, ux = x / len, uy = y / len;
+      svg("path", { d: `M${x},${y} L${x - 12 * ux + 6 * uy},${y - 12 * uy - 6 * ux} L${x - 12 * ux - 6 * uy},${y - 12 * uy + 6 * ux} Z`, fill: color }, g);
+    }
+
+    function render() {
+      const th = (angle.value * Math.PI) / 180, k = 10 ** ratio.value;
+      const g1 = [1, 0], g2 = [k * Math.cos(th), k * Math.sin(th)];
+      const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
+      const n = a => Math.hypot(a[0], a[1]);
+      let c;
+      if (mode === "sum") c = [g1[0] + g2[0], g1[1] + g2[1]];
+      else if (mode === "norm") {
+        const m = (n(g1) + n(g2)) / 2;
+        c = [m * (g1[0] / n(g1) + g2[0] / n(g2)), m * (g1[1] / n(g1) + g2[1] / n(g2))];
+      } else {
+        const d = dot(g1, g2);
+        const p1 = d < 0 ? [g1[0] - (d / dot(g2, g2)) * g2[0], g1[1] - (d / dot(g2, g2)) * g2[1]] : g1;
+        const p2 = d < 0 ? [g2[0] - (d / dot(g1, g1)) * g1[0], g2[1] - (d / dot(g1, g1)) * g1[1]] : g2;
+        c = [p1[0] + p2[0], p1[1] + p2[1]];
+      }
+      const scale = (S - 30) / Math.max(n(g1), n(g2), n(c), 1e-9);
+      chart.innerHTML = "";
+      svg("circle", { cx: 0, cy: 0, r: S - 30, fill: "none", class: "grid" }, chart);
+      arrow(g1[0] * scale, -g1[1] * scale, "var(--s1)", 3);
+      arrow(g2[0] * scale, -g2[1] * scale, "var(--s2)", 3);
+      arrow(c[0] * scale, -c[1] * scale, "var(--ink)", 4);
+      // A step along the combined descent direction changes task loss by -lr * <g_task, c>.
+      const verdict = v => (v > 1e-9 ? "goes down ✓" : v < -1e-9 ? "goes UP ✗" : "unchanged");
+      r.set("a", verdict(dot(g1, c)));
+      r.set("b", verdict(dot(g2, c)));
+      r.set("cos", Math.cos(th).toFixed(2));
+    }
+    for (const s of [angle, ratio]) s.input.addEventListener("input", render);
+    render();
+  };
+
+  /* ======================================================================
+   * M4.4 Combining two heads into one score
+   * ==================================================================== */
+  W.fusion = node => {
+    const body = frame(node, "Explore", "Fusing a full-play head and a like head");
+    let mode = "logsum";
+    const controls = document.createElement("div");
+    controls.className = "w-controls";
+    const w = slider("Weight on the like head, w", { min: 0, max: 1, step: 0.01, value: 1, fmt: v => v.toFixed(2) });
+    controls.append(w.wrap, seg([["logsum", "log P(full) + w·log P(like)"], ["rank", "Rank fusion"]], mode, k => { mode = k; render(); }));
+    const W_ = 640, H = 240, L = 46, R = 16, T = 12, B = 40;
+    const chart = svg("svg", { viewBox: `0 0 ${W_} ${H}`, class: "w-svg", role: "img", "aria-label": "Rank correlation of the fused score with each head as the weight changes" });
+    const legend = document.createElement("div");
+    legend.className = "widget-note";
+    legend.innerHTML = `<span style="color:var(--s1)">━</span> agreement with the full-play head &nbsp; <span style="color:var(--s2)">━</span> agreement with the like head (Spearman ρ)`;
+    const r = readout([["sd", "spread of log P: like ÷ full"], ["cf", "ρ with full play"], ["cl", "ρ with like"]]);
+    body.append(controls, chart, legend, r.box);
+
+    const rnd = mulberry32(21);
+    const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
+    const N = 400;
+    const sig = z => 1 / (1 + Math.exp(-z));
+    // Full play is common (logits near 0, narrow); like is rare (logits far below 0, wide).
+    const lf = Array.from({ length: N }, () => Math.log(sig(0.6 * gauss())));
+    const ll = Array.from({ length: N }, () => Math.log(sig(-3 + 1.5 * gauss())));
+    const ranks = v => {
+      const idx = [...v.keys()].sort((a, b) => v[a] - v[b]);
+      const out = new Array(v.length);
+      idx.forEach((i, k) => (out[i] = k));
+      return out;
+    };
+    const rf = ranks(lf), rl = ranks(ll);
+    const spearman = (ra, rb) => {
+      const n = ra.length; let d = 0;
+      for (let i = 0; i < n; i++) d += (ra[i] - rb[i]) ** 2;
+      return 1 - (6 * d) / (n * (n * n - 1));
+    };
+    const fused = wt => (mode === "logsum" ? lf.map((v, i) => v + wt * ll[i]) : rf.map((v, i) => (1 - wt) * v + wt * rl[i]));
+    const sd = v => { const m = v.reduce((a, b) => a + b, 0) / v.length; return Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / v.length); };
+
+    function render() {
+      const xs = Array.from({ length: 41 }, (_, k) => k / 40);
+      const curves = xs.map(wt => { const rc = ranks(fused(wt)); return [spearman(rc, rf), spearman(rc, rl)]; });
+      const x = v => L + (W_ - L - R) * v;
+      const y = v => T + (H - T - B) * (1 - (v + 0.2) / 1.2);
+      chart.innerHTML = "";
+      for (const v of [0, 0.25, 0.5, 0.75, 1]) {
+        svg("line", { x1: L, x2: W_ - R, y1: y(v), y2: y(v), class: v ? "grid" : "axis" }, chart);
+        const t = svg("text", { x: L - 8, y: y(v) + 4, "font-size": 11, "text-anchor": "end" }, chart);
+        t.textContent = v;
+      }
+      for (const v of [0, 0.25, 0.5, 0.75, 1]) {
+        const t = svg("text", { x: x(v), y: H - B + 18, "font-size": 11, "text-anchor": "middle" }, chart);
+        t.textContent = v;
+      }
+      const xl = svg("text", { x: (W_ + L) / 2, y: H - 6, "font-size": 12, "text-anchor": "middle" }, chart);
+      xl.textContent = "weight on the like head, w";
+      [0, 1].forEach((j, ci) => {
+        svg("polyline", { points: xs.map((v, k) => `${x(v)},${y(curves[k][j])}`).join(" "), fill: "none", stroke: ci ? "var(--s2)" : "var(--s1)", "stroke-width": 2 }, chart);
+      });
+      const rc = ranks(fused(w.value));
+      const cf = spearman(rc, rf), cl = spearman(rc, rl);
+      svg("line", { x1: x(w.value), x2: x(w.value), y1: T, y2: H - B, stroke: "var(--ink-3)", "stroke-dasharray": "3 3" }, chart);
+      svg("circle", { cx: x(w.value), cy: y(cf), r: 5, fill: "var(--s1)", stroke: "var(--bg-raised)", "stroke-width": 2 }, chart);
+      svg("circle", { cx: x(w.value), cy: y(cl), r: 5, fill: "var(--s2)", stroke: "var(--bg-raised)", "stroke-width": 2 }, chart);
+      r.set("sd", `${(sd(ll) / sd(lf)).toFixed(1)}×`);
+      r.set("cf", cf.toFixed(2));
+      r.set("cl", cl.toFixed(2));
+    }
+    w.input.addEventListener("input", render);
+    render();
+  };
+
+  /* ======================================================================
+   * M5.2 / M5.3 Attention masks and training targets
+   * ==================================================================== */
+  W.attentionMask = node => {
+    const body = frame(node, "Hover", "Who attends to whom, and what each position learns");
+    let mode = node.dataset.mode || "causal";
+    let seed = 1;
+    const controls = document.createElement("div");
+    controls.className = "w-controls";
+    const ratio = slider("Mask ratio (cloze)", { min: 0.1, max: 0.6, step: 0.05, value: 0.25, fmt: v => `${Math.round(v * 100)}%` });
+    const remask = document.createElement("button");
+    remask.className = "btn";
+    remask.textContent = "Re-mask";
+    remask.addEventListener("click", () => { seed += 1; render(); });
+    controls.append(seg([["causal", "Causal (SASRec)"], ["cloze", "Bidirectional cloze (BERT4Rec)"]], mode, k => { mode = k; render(); }), ratio.wrap, remask);
+    const n = 8, c = 40, L = 70, T = 30;
+    const W_ = L + n * c + 190, H = T + n * c + 50;
+    const chart = svg("svg", { viewBox: `0 0 ${W_} ${H}`, class: "w-svg", role: "img", "aria-label": "Attention mask matrix" });
+    const r = readout([["targets", "training targets per sequence"], ["sees", "hovered position sees"]]);
+    const note = document.createElement("p");
+    note.className = "widget-note";
+    body.append(controls, chart, r.box, note);
+    let hover = 5;
+
+    function render() {
+      const rnd = mulberry32(seed * 97);
+      const k = Math.max(1, Math.round(ratio.value * n));
+      const masked = new Set();
+      while (mode === "cloze" && masked.size < k) masked.add(Math.floor(rnd() * n));
+      const label = i => (mode === "cloze" && masked.has(i) ? "[M]" : `i${i + 1}`);
+      const can = (q, kk) => (mode === "causal" ? kk <= q : true);
+      chart.innerHTML = "";
+      const kh = svg("text", { x: L + (n * c) / 2, y: 12, "font-size": 11.5, "text-anchor": "middle" }, chart);
+      kh.textContent = "keys: positions attended to";
+      for (let j = 0; j < n; j++) {
+        const t = svg("text", { x: L + j * c + c / 2, y: T - 4, "font-size": 11.5, "text-anchor": "middle", "font-family": "var(--mono)", style: masked.has(j) && mode === "cloze" ? "fill:var(--s2);font-weight:700" : "" }, chart);
+        t.textContent = label(j);
+      }
+      const th = svg("text", { x: L + n * c + 14, y: T - 4, "font-size": 11.5 }, chart);
+      th.textContent = "output predicts";
+      for (let q = 0; q < n; q++) {
+        const y = T + q * c;
+        const t = svg("text", { x: L - 8, y: y + c / 2 + 4, "font-size": 11.5, "text-anchor": "end", "font-family": "var(--mono)" }, chart);
+        t.textContent = label(q);
+        for (let j = 0; j < n; j++) {
+          const on = can(q, j);
+          svg("rect", { x: L + j * c + 2, y: y + 2, width: c - 4, height: c - 4, rx: 4, fill: on ? "var(--s1)" : "var(--bg-sunken)", "fill-opacity": on ? (q === hover ? 1 : 0.4) : 1 }, chart);
+        }
+        let target;
+        if (mode === "causal") target = q < n - 1 ? `→ i${q + 2}` : "→ (next, at serving)";
+        else target = masked.has(q) ? `→ i${q + 1} (unmasked)` : "— no loss";
+        const tt = svg("text", { x: L + n * c + 14, y: y + c / 2 + 4, "font-size": 12, "font-family": "var(--mono)", style: target.startsWith("—") ? "fill:var(--ink-3)" : "" }, chart);
+        tt.textContent = target;
+        const hit = svg("rect", { x: 0, y, width: W_, height: c, fill: "transparent" }, chart);
+        hit.addEventListener("mouseenter", () => { if (hover !== q) { hover = q; render(); } });
+      }
+      const nt = mode === "causal" ? n - 1 : masked.size;
+      r.set("targets", nt);
+      r.set("sees", mode === "causal" ? `i1…i${hover + 1}` : "all 8 positions");
+      note.innerHTML = mode === "causal"
+        ? "Each position attends only to itself and the past, so its output can be trained to predict the next item. One forward pass gives a training signal at every position, and inference uses the last position."
+        : "Every position sees the whole sequence, so the model can't simply predict the next item. Instead some items are replaced by [M] and predicted from both sides. Only masked positions give a loss. At inference a [M] is appended at the end.";
+    }
+    ratio.input.addEventListener("input", render);
+    render();
+  };
+
+  /* ======================================================================
+   * Yambda: Recall@100 by epoch, plain Transformer vs semantic-ID embeddings
+   * ==================================================================== */
+  W.yambdaEpochs = node => {
+    const body = frame(node, "On Yambda", "Recall@100 by training epoch");
+    const series = [
+      { name: "Transformer, item ids", color: "var(--s3)", pts: [[1, 0.030], [5, 0.095], [10, 0.107], [20, 0.122]] },
+      { name: "Transformer, semantic IDs + item ids", color: "var(--s1)", pts: [[1, 0.074], [5, 0.111], [10, 0.119], [15, 0.1279], [20, 0.1284]] },
+    ];
+    const show = (node.dataset.series || "0,1").split(",").map(Number);
+    const W_ = 640, H = 260, L = 50, R = 120, T = 14, B = 40;
+    const chart = svg("svg", { viewBox: `0 0 ${W_} ${H}`, class: "w-svg", role: "img", "aria-label": "Recall by epoch" });
+    const note = document.createElement("p");
+    note.className = "widget-note";
+    note.textContent = "Measured epochs only (markers). Dashed line: the bag-of-items two-tower model after its single epoch. Epochs were chosen on the test window; there is no validation split yet.";
+    body.append(chart, note);
+    const x = e => L + ((W_ - L - R) * (e - 0)) / 20;
+    const y = v => T + (H - T - B) * (1 - v / 0.14);
+    for (const v of [0, 0.04, 0.08, 0.12]) {
+      svg("line", { x1: L, x2: W_ - R, y1: y(v), y2: y(v), class: v ? "grid" : "axis" }, chart);
+      const t = svg("text", { x: L - 8, y: y(v) + 4, "font-size": 11, "text-anchor": "end" }, chart);
+      t.textContent = v.toFixed(2);
+    }
+    for (const e of [1, 5, 10, 15, 20]) {
+      const t = svg("text", { x: x(e), y: H - B + 18, "font-size": 11, "text-anchor": "middle" }, chart);
+      t.textContent = e;
+    }
+    const xl = svg("text", { x: (W_ - R + L) / 2, y: H - 6, "font-size": 12, "text-anchor": "middle" }, chart);
+    xl.textContent = "epoch";
+    svg("line", { x1: L, x2: W_ - R, y1: y(0.108), y2: y(0.108), stroke: "var(--ink-3)", "stroke-dasharray": "4 4" }, chart);
+    const bt = svg("text", { x: W_ - R + 6, y: y(0.108) + 4, "font-size": 11.5 }, chart);
+    bt.textContent = "two-tower, 1 ep";
+    show.forEach(si => {
+      const s = series[si];
+      svg("polyline", { points: s.pts.map(([e, v]) => `${x(e)},${y(v)}`).join(" "), fill: "none", stroke: s.color, "stroke-width": 2 }, chart);
+      s.pts.forEach(([e, v]) => {
+        const c = svg("circle", { cx: x(e), cy: y(v), r: 5, fill: s.color, stroke: "var(--bg-raised)", "stroke-width": 2 }, chart);
+        c.addEventListener("mousemove", ev => showTip(ev, `<b>${s.name}</b><br>epoch ${e}: Recall@100 ${v.toFixed(3)}`));
+        c.addEventListener("mouseleave", hideTip);
+      });
+      const [le, lv] = s.pts[s.pts.length - 1];
+      const t = svg("text", { x: x(le) + 8, y: y(lv) + (si ? -6 : 14), "font-size": 11.5, "font-weight": 600 }, chart);
+      t.textContent = si ? "+ semantic IDs" : "item ids only";
+    });
+  };
+
+  /* ======================================================================
+   * M6.1 Residual k-means in 2-D
+   * ==================================================================== */
+  W.rkmeans = node => {
+    const body = frame(node, "Click", "Residual k-means: coarse code, then finer code");
+    let level = 1;
+    const controls = document.createElement("div");
+    controls.className = "w-controls";
+    const K = slider("Codebook size per level", { min: 2, max: 8, step: 1, value: 4 });
+    controls.append(K.wrap, seg([["1", "Level 1"], ["2", "Levels 1 + 2"]], "1", k => { level = Number(k); render(); }));
+    const S = 260;
+    const chart = svg("svg", { viewBox: `${-S} ${-S} ${2 * S} ${2 * S}`, class: "w-svg", role: "img", "aria-label": "Points coloured by level-1 code with reconstructions", style: "max-width:460px;margin:0 auto" });
+    const r = readout([["code", "selected item's code"], ["e1", "error after level 1"], ["e2", "error after level 2"], ["share", "distinct 2-level codes"]]);
+    const note = document.createElement("p");
+    note.className = "widget-note";
+    note.textContent = "Colour = level-1 code. Click any point: the arrows show its reconstruction, first the level-1 centroid, then the level-2 centroid of what was left over. In 'Levels 1 + 2' each faint dot is an item's reconstructed position.";
+    body.append(controls, chart, r.box, note);
+
+    const rnd = mulberry32(13);
+    const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
+    const centers = [[-140, -90], [120, -130], [150, 110], [-110, 140], [10, 10], [-180, 20]];
+    const pts = Array.from({ length: 360 }, (_, i) => { const c = centers[i % centers.length]; return [c[0] + 38 * gauss(), c[1] + 38 * gauss()]; });
+    let sel = 0;
+    const colors = ["var(--s1)", "var(--s2)", "var(--s3)", "var(--s4)", "var(--ink-2)", "var(--accent-ink)", "var(--warm)", "var(--plum)"];
+
+    function kmeans(X, k) {
+      const r2 = mulberry32(7 + k);
+      const C = [X[Math.floor(r2() * X.length)].slice()];
+      while (C.length < k) {
+        const d = X.map(p => Math.min(...C.map(c => (p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2)));
+        let u = r2() * d.reduce((a, b) => a + b, 0), i = 0;
+        while ((u -= d[i]) > 0 && i < X.length - 1) i++;
+        C.push(X[i].slice());
+      }
+      let a = [];
+      for (let it = 0; it < 25; it++) {
+        a = X.map(p => { let b = 0, bd = Infinity; C.forEach((c, j) => { const dd = (p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2; if (dd < bd) { bd = dd; b = j; } }); return b; });
+        C.forEach((c, j) => { const m = X.filter((_, i) => a[i] === j); if (m.length) { c[0] = m.reduce((s, p) => s + p[0], 0) / m.length; c[1] = m.reduce((s, p) => s + p[1], 0) / m.length; } });
+      }
+      return { C, a };
+    }
+
+    function render() {
+      const k = K.value;
+      const l1 = kmeans(pts, k);
+      const res = pts.map((p, i) => [p[0] - l1.C[l1.a[i]][0], p[1] - l1.C[l1.a[i]][1]]);
+      const l2 = kmeans(res, k);
+      const rec = pts.map((_, i) => [l1.C[l1.a[i]][0] + l2.C[l2.a[i]][0], l1.C[l1.a[i]][1] + l2.C[l2.a[i]][1]]);
+      const mse = f => pts.reduce((s, p, i) => s + (p[0] - f(i)[0]) ** 2 + (p[1] - f(i)[1]) ** 2, 0) / pts.length;
+      chart.innerHTML = "";
+      pts.forEach((p, i) => {
+        const c = svg("circle", { cx: p[0], cy: p[1], r: i === sel ? 8 : 5, fill: colors[l1.a[i]], "fill-opacity": i === sel ? 1 : 0.55, stroke: i === sel ? "var(--ink)" : "none", "stroke-width": 2, style: "cursor:pointer" }, chart);
+        c.addEventListener("click", () => { sel = i; render(); });
+      });
+      if (level === 2) rec.forEach(q => svg("circle", { cx: q[0], cy: q[1], r: 2.5, fill: "var(--ink)", "fill-opacity": 0.35 }, chart));
+      l1.C.forEach((c, j) => {
+        svg("path", { d: `M${c[0] - 9},${c[1]}H${c[0] + 9}M${c[0]},${c[1] - 9}V${c[1] + 9}`, stroke: "var(--ink)", "stroke-width": 3 }, chart);
+      });
+      const c1 = l1.C[l1.a[sel]], q = rec[sel];
+      svg("line", { x1: 0, y1: 0, x2: c1[0], y2: c1[1], stroke: "var(--ink)", "stroke-width": 2, "stroke-dasharray": "5 4" }, chart);
+      if (level === 2) svg("line", { x1: c1[0], y1: c1[1], x2: q[0], y2: q[1], stroke: "var(--s2)", "stroke-width": 2.5 }, chart);
+      svg("circle", { cx: 0, cy: 0, r: 3, fill: "var(--ink-3)" }, chart);
+      const codes = pts.map((_, i) => `${l1.a[i]},${l2.a[i]}`);
+      const counts = codes.reduce((m, c) => m.set(c, (m.get(c) || 0) + 1), new Map());
+      r.set("code", level === 1 ? `(${l1.a[sel]})` : `(${l1.a[sel]}, ${l2.a[sel]})`);
+      r.set("e1", Math.round(mse(i => l1.C[l1.a[i]])));
+      r.set("e2", Math.round(mse(i => rec[i])));
+      r.set("share", `${counts.size} (~${(pts.length / counts.size).toFixed(0)} items each)`);
+    }
+    K.input.addEventListener("input", render);
+    render();
+  };
+
+  /* ======================================================================
+   * M6.3 Constrained beam search over a code trie
+   * ==================================================================== */
+  W.beam = node => {
+    const body = frame(node, "Step", "Constrained beam search over semantic IDs");
+    const L1 = "abcdef", L2 = "123456";
+    let seed = 3;
+    const controls = document.createElement("div");
+    controls.className = "w-controls";
+    const width = slider("Beam width", { min: 1, max: 8, step: 1, value: 3 });
+    const again = document.createElement("button");
+    again.className = "btn";
+    again.textContent = "Another user";
+    again.addEventListener("click", () => { seed += 1; render(); });
+    controls.append(width.wrap, again);
+    const grid = document.createElement("div");
+    Object.assign(grid.style, { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "14px" });
+    const r = readout([["found", "exact top-K items the beam found"], ["evals", "level-2 scores computed"]]);
+    const note = document.createElement("p");
+    note.className = "widget-note";
+    note.textContent = "Each item has a two-level code like c4. Only 20 of the 36 possible codes belong to real items; a prefix with no real items under it can never be chosen. Scores are log-probabilities: log p(code 1) + log p(code 2 | code 1).";
+    body.append(controls, grid, r.box, note);
+
+    const valid = new Set();
+    const vr = mulberry32(99);
+    while (valid.size < 20) valid.add(`${L1[Math.floor(vr() * 6)]}${L2[Math.floor(vr() * 6)]}`);
+    const lsm = v => { const m = Math.max(...v); const z = Math.log(v.reduce((a, b) => a + Math.exp(b - m), 0)) + m; return v.map(x => x - z); };
+
+    function col(title, rows) {
+      const d = document.createElement("div");
+      d.innerHTML = `<div style="font-size:12.5px;font-weight:600;margin-bottom:6px">${title}</div>` + rows.map(([t, v, state]) => {
+        const style = state === "kept" ? "background:var(--accent-soft);color:var(--accent-ink);font-weight:600" : state === "invalid" ? "color:var(--ink-3);text-decoration:line-through" : state === "missed" ? "color:var(--bad)" : "color:var(--ink-2)";
+        return `<div style="display:flex;justify-content:space-between;gap:8px;padding:3px 8px;border-radius:5px;font-family:var(--mono);font-size:12.5px;${style}"><span>${t}</span><span>${v}</span></div>`;
+      }).join("");
+      return d;
+    }
+
+    function render() {
+      const rnd = mulberry32(seed * 31);
+      const p1 = lsm([...L1].map(() => 2.2 * (rnd() - 0.5) * 2));
+      const p2 = Object.fromEntries([...L1].map(a => [a, lsm([...L2].map(() => 2.5 * (rnd() - 0.5) * 2))]));
+      const B = width.value;
+      const hasChild = a => [...L2].some(b => valid.has(a + b));
+      const lvl1 = [...L1].map((a, i) => ({ a, s: p1[i], ok: hasChild(a) })).sort((x, y) => y.s - x.s);
+      const beams = lvl1.filter(x => x.ok).slice(0, B);
+      const kept = new Set(beams.map(x => x.a));
+      const exp = beams.flatMap(x => [...L2].map((b, j) => ({ code: x.a + b, s: x.s + p2[x.a][j] })).filter(e => valid.has(e.code)));
+      exp.sort((x, y) => y.s - x.s);
+      const found = exp.slice(0, B);
+      const exact = [...valid].map(c => ({ code: c, s: p1[L1.indexOf(c[0])] + p2[c[0]][L2.indexOf(c[1])] })).sort((x, y) => y.s - x.s).slice(0, B);
+      const foundSet = new Set(found.map(x => x.code));
+      grid.innerHTML = "";
+      grid.append(
+        col("Step 1: first code", lvl1.map(x => [x.a, x.s.toFixed(2), !x.ok ? "invalid" : kept.has(x.a) ? "kept" : ""])),
+        col(`Step 2: best ${B} full codes`, found.map(x => [x.code, x.s.toFixed(2), "kept"])),
+        col(`Exact top ${B} (all 20 items)`, exact.map(x => [x.code, x.s.toFixed(2), foundSet.has(x.code) ? "kept" : "missed"])),
+      );
+      r.set("found", `${exact.filter(x => foundSet.has(x.code)).length} / ${B}`);
+      r.set("evals", `${beams.length * 6} of 36`);
+    }
+    width.input.addEventListener("input", render);
+    render();
+  };
 })();
